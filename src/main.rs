@@ -112,7 +112,7 @@ fn launch(place: &Place, order: &Order) -> Result<(String, OwnedHandle)> {
     let report: Report = serde_json::from_str(&report)
         .map_err(|_| format!("{}: the holder ended without a word, see {}", order.task, place.file("err").display()))?;
     let session = report.map_err(|why| format!("{}: {why}", order.task))?;
-    if started.bound {
+    if started.bound && order.words.is_some() {
         eprintln!("{}: it ends with whoever started it, whose Windows job lets nothing go", order.task);
     }
     Ok((session, started.process))

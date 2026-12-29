@@ -285,12 +285,13 @@ async fn converse(
         record.ended = "cancelled".into();
     }
     record.words = speech.text;
-    if able.session_capabilities.close.is_some()
+    record.open = agent.is_incoming_closed();
+    if !record.open
+        && able.session_capabilities.close.is_some()
         && let Err(why) = agent.send_request(CloseSessionRequest::new(session)).block_task().await
     {
         record.notes.push(format!("it did not close the conversation: {why}"));
     }
-    record.open = agent.is_incoming_closed();
     Ok(())
 }
 

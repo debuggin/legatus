@@ -54,9 +54,11 @@ impl Place {
         self.folder.join(format!("{}.{ending}", self.task))
     }
 
-    /// The holder's pipe. The folder is in its name, so that equal tasks of two folders don't meet.
+    /// The holder's pipe. The folder is in its name, so that equal tasks of two folders don't meet. A pipe's name holds no backslash, and other
+    /// signs that a path may not hold would trip programs that list the pipes.
     pub fn pipe(&self) -> String {
-        format!(r"\\.\pipe\legatus|{}|{}", self.folder.to_string_lossy().replace('\\', "|"), self.task)
+        let folder = self.folder.to_string_lossy().replace([':', '?'], "").replace('\\', "!");
+        format!(r"\\.\pipe\legatus!{folder}!{}", self.task)
     }
 
     /// The task's record, or None when no agent was ever started on it.
