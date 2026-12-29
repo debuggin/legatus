@@ -5,11 +5,11 @@
 //! the agent's job, as with a program from the Microsoft Store, and whose parent is gone; `hang` keeps the turn open whatever comes; `die` ends the
 //! agent; `fail` answers with an error; `ask` asks for permission; `recall` tells all that was said to it before; `options` tells how they are set;
 //! `environment` tells the variables TEST_WORD and TEST_KEY; `nest` does as `work` and
-//! starts an agent of its own with legatus, on the task `inner`; `huge` says 20 MB in one line; `flood` sends 100,000 updates; `quiet` says nothing; `linger` keeps
+//! starts an agent of its own with legatus, on the task `inner`; `huge` says 20 MB in one line; `flood` and a number sends so many updates; `when` tells the time in microseconds; `quiet` says nothing; `linger` keeps
 //! the agent from ending as long as the file `linger` is there; anything else is said back.
 //!
 //! Its argument makes it another agent: `bare` can neither take up nor close a conversation, `loads` takes one up by telling it again, `locked` is
-//! not signed in, `silent` never answers, `noisy` prints lines that are no ACP, `other` prints one and ends.
+//! not signed in, `silent` never answers, `noisy` prints lines that are no ACP, `other` prints one and ends, `quick` ends without a pause.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock, ContentChunk, InitializeRequest,
@@ -142,7 +143,7 @@ async fn speak(kind: String) -> Result<()> {
     let closing = closed.clone();
     let options = Arc::new(Mutex::new(Options { model: "small".into(), fast: false }));
     let (made, resumed, set, told) = (options.clone(), options.clone(), options.clone(), options);
-    let (locked, noisy) = (kind == "locked", kind == "noisy");
+    let (locked, noisy, quick) = (kind == "locked", kind == "noisy", kind == "quick");
     Agent
         .v1()
         .on_receive_request(
@@ -229,7 +230,9 @@ async fn speak(kind: String) -> Result<()> {
         .connect_to(Standard::new())
         .await?;
     // Its input is closed. Like a real agent it answers first and writes down afterwards.
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    if !quick {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     while Path::new("linger").exists() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -258,6 +261,19 @@ fn prompt(
     let steers = steered.is_some();
     if let Some((earlier, _)) = steered {
         earlier.respond(PromptResponse::new(StopReason::EndTurn))?;
+    }
+    if let Some(count) = words.strip_prefix("flood ").and_then(|count| count.parse().ok()) {
+        let (client, session) = (client.clone(), session.clone());
+        return client.clone().spawn(async move {
+            for number in 0..count {
+                say(&client, &session, if number % 100 == 0 { "\n" } else { "word " })?;
+                // Now and then the lines have to go out, or they would all pile up here.
+                if number % 100 == 0 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            end(&session, responder, StopReason::EndTurn)
+        });
     }
     match words {
         "work" | "hang" | "leave" | "nest" => {
@@ -304,10 +320,9 @@ fn prompt(
             say(client, session, &"x".repeat(20_000_000))?;
             end(session, responder, StopReason::EndTurn)
         }
-        "flood" => {
-            for number in 0..100_000 {
-                say(client, session, if number % 100 == 0 { "\n" } else { "word " })?;
-            }
+        "when" => {
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_err(Error::into_internal_error)?;
+            say(client, session, &now.as_micros().to_string())?;
             end(session, responder, StopReason::EndTurn)
         }
         "quiet" | "linger" => end(session, responder, StopReason::EndTurn),
