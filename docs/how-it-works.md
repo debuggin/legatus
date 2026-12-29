@@ -26,6 +26,20 @@ its answer, it still believes that it's working.
 
 The holder ends with the turn. Nothing stays in memory until you have something to say again.
 
+## A chat request
+
+An API task uses the same pipe and record. Its holder makes the HTTP requests itself. There is no local agent to
+supervise and no remote session to reopen. Before each turn, the holder checks the whole outgoing conversation if
+scanning is enabled. Then it reads `GET models` and sends the messages to `POST chat/completions`. It records
+`context_length` (also called `context_window`) and asks for the advertised `max_output_tokens` as `max_tokens`.
+If the service advertises `max_completion_tokens` instead, the request uses that name. Without an advertised
+output length it leaves the field out. Only the service knows how its tokenizer counts the input.
+
+On HTTP 429 the holder waits for `Retry-After` (seconds or an HTTP date). Without that header it starts at one
+second and doubles the delay on successive refusals. Each task waits independently. The pipe gives every
+`wait` the current reason and any new waits. A stop drops the request or timer. The remote service may still
+charge for work it has done.
+
 ## The end of everything the agent started
 
 The holder puts itself in a Windows job before it starts the agent, and holds the only handle to it. Whatever the agent starts

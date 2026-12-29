@@ -74,6 +74,7 @@ fn launch(place: &Place, order: &Order) -> Result<(String, OwnedHandle)> {
 /// Takes up the conversation again, with the words or, without any, to end its open turn.
 fn again(place: &Place, kept: Record, words: Option<&str>) -> Result<(String, OwnedHandle)> {
     let order = Order {
+        chat: kept.chat,
         task: place.task().into(),
         agent: kept.agent,
         folder: kept.folder,
@@ -114,6 +115,7 @@ fn unknown(task: &str) -> String {
 /// What is said of an agent at its start and stays with it.
 #[derive(Default)]
 pub struct Settings<'a> {
+    pub chat: Option<crate::api::Chat>,
     pub session: Option<&'a str>,
     pub options: Vec<(String, String)>,
     pub environment: Vec<(String, String)>,
@@ -128,6 +130,7 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
         eprintln!("{task}: the conversation it had before keeps an open turn, and is forgotten here");
     }
     let order = Order {
+        chat: settings.chat,
         task: task.into(),
         agent: agent.iter().map(|part| (*part).to_owned()).collect(),
         folder: env::current_dir().map_err(|why| why.to_string())?,
@@ -140,8 +143,15 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
     print(&format!("{task}: it works, session {session}"))
 }
 
-pub fn say(task: &str, words: &str) -> Result<()> {
+pub fn say(task: &str, parts: &[&str]) -> Result<()> {
     let place = Place::of(task)?;
+    let words = &if let Some(at) = parts.iter().position(|part| *part == "--files")
+        && let Some(chat) = place.read()?.and_then(|record| record.chat)
+    {
+        chat.append(&parts[..at], &parts[at + 1..])?
+    } else {
+        parts.join(" ")
+    };
     loop {
         if let Some(mut holder) = Holder::join(&place)? {
             if holder.say(words) {
@@ -161,6 +171,16 @@ pub fn say(task: &str, words: &str) -> Result<()> {
 
 pub fn wait(task: &str) -> Result<()> {
     let place = Place::of(task)?;
+    if place.read()?.is_some_and(|record| record.chat.is_some())
+        && let Some(mut holder) = Holder::join(&place)?
+    {
+        if holder.ask(&Request::Wait) {
+            for line in BufReader::new(&holder.pipe).lines().map_while(std::result::Result::ok) {
+                eprintln!("{task}: {line}");
+            }
+        }
+        holder.until_gone()?;
+    }
     let kept = settle(&place)?.ok_or_else(|| unknown(task))?;
     for note in &kept.notes {
         eprintln!("{task}: {note}");

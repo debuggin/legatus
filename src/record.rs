@@ -12,6 +12,8 @@ use crate::Result;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<crate::api::Chat>,
     /// The command that starts the agent.
     pub agent: Vec<String>,
     pub folder: PathBuf,

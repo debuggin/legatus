@@ -1,8 +1,8 @@
 # Legatus
 
-Legatus is an envoy between you and a coding agent. It starts an agent that speaks [ACP](https://agentclientprotocol.com), the
-Agent Client Protocol, and lets you talk to it from any shell while it works, with four short commands: `start`, `say`, `wait`
-and `stop`.
+Legatus lets you talk to a coding agent or a chat model from any shell with four commands, `start`, `say`, `wait`
+and `stop`. It speaks [ACP](https://agentclientprotocol.com), the Agent Client Protocol, to local agents and uses the
+OpenAI chat API for models served over HTTP.
 
 It is for you if you hand work to agents from scripts, or from another agent, and don't want to choose between waiting until
 an agent has gone the whole wrong way and killing it. You can add the sentence you forgot, you get its last words when it's
@@ -58,6 +58,36 @@ so never put a key there.**
 
 [The commands](docs/commands.md) has everything they take, print and return.
 
+## Ask a chat model
+
+For an API, put the provider in `~/.legatus/config.toml` (or `LEGATUS_HOME/config.toml` if you set that variable).
+ACP needs no configuration file. Here is a fictional provider called `orchard`.
+
+```toml
+[providers.orchard]
+kind = "openai"
+url = "https://orchard.example/v1"
+key = { env = "ORCHARD_API_KEY" }
+model = "pear"
+scan = true
+private_words = "private.txt"
+```
+
+Set `ORCHARD_API_KEY` in your shell. Keep the key out of the file and command line. For third-party services, use
+`scan = true`, install Gitleaks on your PATH and write one private word or phrase per line in `private.txt` beside the
+configuration. A missing check or a match stops the request before it leaves your machine.
+
+```sh
+legatus start titles "Sort these titles alphabetically." --with orchard titles.txt
+legatus wait titles
+legatus say titles "Which titles appeared twice?"
+legatus wait titles
+```
+
+`start` returns while the request runs. Use `-` in place of a file to read standard input. You can omit `model` when
+the server offers just one, or choose one with `--model ID` after the provider name. Environment variables such as
+`LEGATUS_ORCHARD_URL` override the [provider settings](docs/commands.md#chat-providers).
+
 ## Update it, or take it out
 
 Run `git pull` in the folder you cloned, build, and give `target/release/legatus install` again. You don't have to wait for
@@ -71,8 +101,8 @@ it kept of your agents stays in `~/.legatus/agents` until you delete it.
 ## What it doesn't do
 
 - It runs on Windows only.
-- You and the agent exchange text, no pictures or files. The agent can read files itself, so tell it where they are.
-- It shows nothing while the agent works. Everything the agent says is in [its log](docs/commands.md#what-is-kept-of-an-agent),
+- ACP agents can read files themselves. For a chat model Legatus appends text files to your message. It sends no images and runs no model tools.
+- It shows no intermediate answers. Everything the agent says is in [its log](docs/commands.md#what-is-kept-of-an-agent),
   though, as it comes.
 - Nobody sits in front of an agent that was started like this. What it may do is decided by its own settings, and if it asks for
   permission all the same, the answer is no. `wait` tells you what it asked for.
@@ -120,8 +150,8 @@ Most of what legatus does follows from burying them properly. A stop is somethin
 
 ## Build and test
 
-`cargo test` builds and tests everything, against the small agent in `examples/`. It starts and ends a lot of processes in a
-few seconds, all of them in `target`, and needs neither an account nor a model.
+`cargo test` builds and tests everything against the small ACP agent and loopback chat server in `examples/`. It needs
+Gitleaks on your PATH for the scan tests. It needs neither an account nor an outside service.
 
 ## Licence
 

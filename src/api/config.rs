@@ -1,0 +1,112 @@
+//! Configuration and credentials stay local. No part of Provider is serializable.
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::{env, fs};
+
+use serde::Deserialize;
+use toml::Spanned;
+
+use crate::{Result, record};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    providers: HashMap<String, Settings>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    kind: Option<Spanned<String>>,
+    url: Option<Spanned<String>>,
+    key: Option<Key>,
+    scan: Option<bool>,
+    private_words: Option<PathBuf>,
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Key {
+    env: String,
+}
+
+pub(super) struct Provider {
+    pub url: String,
+    pub key: String,
+    pub model: Option<String>,
+    pub scan: Option<PathBuf>,
+}
+
+impl Provider {
+    pub fn read(name: &str) -> Result<Self> {
+        let home = match env::var_os("LEGATUS_HOME") {
+            Some(folder) => PathBuf::from(folder),
+            None => record::home()?,
+        };
+        let file = home.join("config.toml");
+        let text = fs::read_to_string(&file).map_err(|why| format!("{}: {why}", file.display()))?;
+        let line = |at: usize| text.as_bytes()[..at].iter().filter(|&&b| b == b'\n').count() + 1;
+        let mut config: Config = toml::from_str(&text).map_err(|error| {
+            // TOML diagnostics can include the entire line, even an accidentally pasted key.
+            let number = line(error.span().map_or(0, |span| span.start));
+            let reason = if error.message().starts_with("unknown field") {
+                "unknown setting"
+            } else if error.message().contains("struct Key") {
+                "key must be { env = \"NAME\" }"
+            } else {
+                "invalid setting or syntax"
+            };
+            format!("{} line {number}: {reason}", file.display())
+        })?;
+        let settings = config.providers.remove(name).ok_or_else(|| format!("{}: unknown provider", file.display()))?;
+        let variable = |field: &str| format!("LEGATUS_{}_{field}", name.to_ascii_uppercase());
+        let over = |field: &str| match env::var(variable(field)) {
+            Ok(value) => Ok(Some(value)),
+            Err(env::VarError::NotPresent) => Ok(None),
+            Err(_) => Err(format!("invalid {field} variable")),
+        };
+        let required = |field: &str, value: Option<Spanned<String>>, valid: fn(&str) -> bool| {
+            if let Some(value) = over(field)? {
+                return valid(&value).then_some(value).ok_or_else(|| format!("invalid {field} variable"));
+            }
+            let value = value.ok_or_else(|| format!("config.toml: missing {field}"))?;
+            if !valid(value.get_ref()) {
+                return Err(format!("config.toml line {}: invalid {field}", line(value.span().start)));
+            }
+            Ok(value.into_inner())
+        };
+        required("KIND", settings.kind, |kind| kind == "openai")?;
+        let url = required("URL", settings.url, |url| {
+            reqwest::Url::parse(url).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.host().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none()
+            })
+        })?;
+        let key = over("KEY")?
+            .or_else(|| settings.key.and_then(|key| env::var(key.env).ok()))
+            .filter(|key| !key.trim().is_empty())
+            .ok_or("the provider's key environment variable is missing or empty")?;
+        let scan = over("SCAN")?
+            .map(|value| value.parse::<bool>().map_err(|_| "SCAN must be true or false"))
+            .transpose()?
+            .or(settings.scan)
+            .ok_or("config.toml: set scan to true or false")?;
+        let scan = if scan {
+            let path =
+                over("PRIVATE_WORDS")?.map(PathBuf::from).or(settings.private_words).ok_or("config.toml: scanning needs private_words")?;
+            Some(home.join(path))
+        } else {
+            None
+        };
+        Ok(Self { url: url.trim_end_matches('/').to_owned(), key, scan, model: over("MODEL")?.or(settings.model) })
+    }
+
+    pub fn redact(&self, text: &str) -> String {
+        text.replace(&self.key, "[redacted]")
+    }
+}

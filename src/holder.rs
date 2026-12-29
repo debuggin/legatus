@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::process::{ChildStdin, ChildStdout, Command};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::guard::{Guard, Watch};
 use crate::record::{Place, Record};
@@ -34,6 +34,7 @@ use crate::{Result, system_windows as system};
 /// What a holder is started with, one line of JSON on its standard input.
 #[derive(Serialize, Deserialize)]
 pub struct Order {
+    pub chat: Option<crate::api::Chat>,
     pub task: String,
     pub agent: Vec<String>,
     pub folder: PathBuf,
@@ -50,9 +51,10 @@ pub struct Order {
 /// What a holder answers to its order, one line on its standard output: the conversation, once the agent has the words, or why there is none.
 pub type Report = Result<String>;
 
-/// What a short command asks for, one line on the pipe. Only words get an answer, an empty line; the end of the holder answers the others.
+/// One request per line. Say gets an empty acknowledgement, Wait gets API rate notices, and the holder's exit answers a stop.
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    Wait,
     Say(String),
     /// Cancel the turn, and end when the agent has said that it is over.
     Stop,
@@ -61,7 +63,7 @@ pub enum Request {
 }
 
 /// What the holder waits for, in the order in which it came.
-enum Event {
+pub(crate) enum Event {
     Update(Box<SessionUpdate>),
     /// Something that whoever waits should know.
     Note(String),
@@ -95,11 +97,11 @@ fn take_order() -> Result<Order> {
 }
 
 /// Whoever started the holder and waits for its first word.
-struct Starter(bool);
+pub(crate) struct Starter(bool);
 
 impl Starter {
     /// False when it has had its word already, or was ended while it waited; the agent works all the same.
-    fn report(&mut self, report: Report) -> bool {
+    pub(crate) fn report(&mut self, report: Report) -> bool {
         mem::take(&mut self.0) && writeln!(io::stdout(), "{}", serde_json::to_string(&report).expect("two texts are JSON")).is_ok()
     }
 }
@@ -123,7 +125,15 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
         _ => format!("its pipe could not be made: {why}"),
     })?;
     // From here on the task is this holder's alone.
-    let left = place.read()?.filter(|kept| kept.open);
+    let previous = place.read()?;
+    if order.chat.is_some() {
+        let (tell, events) = mpsc::unbounded_channel();
+        let (end, ended) = oneshot::channel();
+        let (progress, updates) = watch::channel(String::new());
+        tokio::spawn(serve(place.pipe(), pipe, tell, end, Some(updates)));
+        return crate::api::run(place, order, previous, starter, events, ended, progress).await;
+    }
+    let left = previous.filter(|kept| kept.open);
     if left.is_none() && order.words.is_none() {
         starter.report(Ok(String::new()));
         return Ok(());
@@ -144,7 +154,7 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     }
     let (tell, events) = mpsc::unbounded_channel();
     let (end, ended) = oneshot::channel();
-    tokio::spawn(serve(place.pipe(), pipe, tell.clone(), end));
+    tokio::spawn(serve(place.pipe(), pipe, tell.clone(), end, None));
     let held = Held { order, place, left, mark: watch.mark, job, alone: Arc::default() };
     let done = tokio::select! {
         done = work(&held, tell, events, starter) => done,
@@ -165,7 +175,7 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
 }
 
 /// Lets the short commands in, each on a pipe of its own.
-async fn serve(name: String, mut pipe: NamedPipeServer, tell: Events, end: oneshot::Sender<()>) {
+async fn serve(name: String, mut pipe: NamedPipeServer, tell: Events, end: oneshot::Sender<()>, updates: Option<watch::Receiver<String>>) {
     let end = Arc::new(Mutex::new(Some(end)));
     loop {
         let joined = pipe.connect().await;
@@ -175,17 +185,35 @@ async fn serve(name: String, mut pipe: NamedPipeServer, tell: Events, end: onesh
         };
         let guest = mem::replace(&mut pipe, next);
         if joined.is_ok() {
-            tokio::spawn(answer(guest, tell.clone(), end.clone()));
+            tokio::spawn(answer(guest, tell.clone(), end.clone(), updates.clone()));
         }
     }
 }
 
-async fn answer(pipe: NamedPipeServer, tell: Events, end: Arc<Mutex<Option<oneshot::Sender<()>>>>) {
+async fn answer(
+    pipe: NamedPipeServer,
+    tell: Events,
+    end: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    updates: Option<watch::Receiver<String>>,
+) {
     let mut pipe = BufReader::new(pipe);
     let mut line = String::new();
     // One that only waits for the holder's end sends nothing.
     while matches!(pipe.read_line(&mut line).await, Ok(1..)) {
         match serde_json::from_str(&line) {
+            Ok(Request::Wait) => {
+                let Some(mut status) = updates else { return };
+                loop {
+                    let current = status.borrow_and_update().clone();
+                    if !current.is_empty() && pipe.write_all(current.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    tokio::select! {
+                        changed = status.changed() => if changed.is_err() { return },
+                        _ = pipe.read_line(&mut line) => return,
+                    }
+                }
+            }
             Ok(Request::Say(words)) => {
                 let (heard, hears) = oneshot::channel();
                 let _ = tell.send(Event::Say(words, heard));
@@ -353,6 +381,7 @@ async fn converse(
         return Ok(());
     };
     let record = kept.insert(Record {
+        chat: None,
         agent: order.agent.clone(),
         folder: order.folder.clone(),
         session: session.to_string(),

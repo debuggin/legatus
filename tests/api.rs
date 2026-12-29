@@ -1,0 +1,280 @@
+mod place;
+#[path = "../examples/test_api.rs"]
+#[allow(dead_code)]
+mod server;
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use place::{Place, fails, succeeds, text};
+use serde_json::{Value, json};
+use server::{answer, reply};
+use tiny_http::{Request, Server};
+
+const TOKEN: &str = "fictional-test-value";
+
+struct Api {
+    place: Place,
+    server: Server,
+}
+
+impl Api {
+    fn new(name: &str) -> Self {
+        let api = Self { place: Place::new(name), server: server::listen() };
+        api.configure(&api.url(), false);
+        api
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/v1/", self.server.server_addr())
+    }
+
+    fn configure(&self, url: &str, scan: bool) {
+        let settings = format!(
+            r#"[providers.sample]
+kind = "openai"
+url = "{url}"
+key = {{ env = "SAMPLE_CREDENTIAL" }}
+scan = {scan}
+private_words = "terms"
+"#
+        );
+        fs::write(self.place.file("config", "toml"), settings).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = self.place.command(args);
+        cmd.env("SAMPLE_CREDENTIAL", TOKEN);
+        cmd
+    }
+
+    fn start(&self, task: &str, words: &str) {
+        succeeds(&self.command(&["start", task, words, "--with", "sample"]).output().unwrap());
+    }
+
+    fn receive(&self, path: &str) -> Request {
+        let req = self.server.recv_timeout(Duration::from_secs(10)).unwrap().expect("request");
+        assert_eq!(req.url(), path);
+        assert!(req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {TOKEN}")));
+        req
+    }
+
+    fn models(&self, data: Value) {
+        reply(self.receive("/v1/models"), 200, json!({"data":data}), None);
+    }
+
+    fn chat(&self, response: Value) -> Value {
+        let mut req = self.receive("/v1/chat/completions");
+        let body = serde_json::from_reader(req.as_reader()).unwrap();
+        reply(req, 200, response, None);
+        body
+    }
+
+    fn log(&self, task: &str) -> String {
+        fs::read_to_string(self.place.file(task, "log")).unwrap()
+    }
+}
+
+#[test]
+fn conversation_uses_live_limits_and_counts_and_keeps_no_key() {
+    let api = Api::new("chat");
+    fs::write(api.place.folder.join("part"), "one").unwrap();
+    let mut start =
+        api.command(&["start", "a", "read", "--with", "sample", "part", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    start.stdin.take().unwrap().write_all(b"two").unwrap();
+    succeeds(&start.wait_with_output().unwrap());
+    api.models(json!([{"id":"new","max_output_tokens":12789,"context_length":34567}]));
+    let first = api.chat(answer("stop", &format!("ready {TOKEN}")));
+    assert_eq!(first["model"], "new");
+    assert_eq!(first["max_tokens"], 12789);
+    assert_eq!(first["messages"][0]["content"], "read\n\none\n\ntwo");
+    let words = succeeds(&api.place.run(&["wait", "a"]));
+    assert!(words.starts_with("ready") && !words.contains(TOKEN));
+    succeeds(&api.command(&["say", "a", "again"]).output().unwrap());
+    api.models(json!([{"id":"new","max_output_tokens":50000}]));
+    let next = api.chat(answer("stop", "done"));
+    assert_eq!(next["max_tokens"], 50000);
+    assert_eq!(next["messages"][1], json!({"role":"assistant","content":words}));
+    assert_eq!(next["messages"][2], json!({"role":"user","content":"again"}));
+    assert_eq!(succeeds(&api.place.run(&["wait", "a"])), "done");
+    assert_eq!(api.log("a").matches("\"completion_tokens\":5").count(), 2);
+    assert!(api.log("a").contains("34567"));
+    api.start("b", "new");
+    api.models(json!([{"id":"another","context_length":6000}]));
+    let body = api.chat(answer("stop", "ok"));
+    assert_eq!(body["model"], "another");
+    assert!(body.get("max_tokens").is_none());
+    succeeds(&api.place.run(&["wait", "b"]));
+    api.start("c", "error");
+    reply(api.receive("/v1/models"), 403, json!({"error":{"message":format!("denied {TOKEN}")}}), None);
+    let error = fails(&api.place.run(&["wait", "c"]));
+    assert!(error.contains("denied") && !error.contains(TOKEN));
+    for entry in fs::read_dir(api.place.folder.join("home")).unwrap() {
+        assert!(!fs::read_to_string(entry.unwrap().path()).unwrap().contains(TOKEN));
+    }
+}
+
+#[test]
+fn overrides_and_strict_settings() {
+    let api = Api::new("settings");
+    let config = api.place.file("config", "toml");
+    fs::write(&config, format!("[providers.sample]\nkey = '{TOKEN}'\n")).unwrap();
+    let error = fails(&api.command(&["start", "bad", "hi", "--with", "sample"]).output().unwrap());
+    assert!(error.contains("line 2") && error.contains("env") && !error.contains(TOKEN), "{error}");
+    api.configure("https://example.invalid", true);
+    let mut settings = fs::read_to_string(&config).unwrap().replace("openai", "other");
+    settings.push_str("model = 'wrong'\nlimit = 1\n");
+    fs::write(&config, &settings).unwrap();
+    let error = fails(&api.command(&["start", "bad", "hi", "--with", "sample"]).output().unwrap());
+    assert!(error.contains("line 8"), "{error}");
+    fs::write(&config, settings.replace("limit = 1\n", "")).unwrap();
+    for model in ["a", "b"] {
+        let mut cmd = api.command(&["start", model, "hi", "--with", "sample"]);
+        cmd.env_remove("SAMPLE_CREDENTIAL")
+            .env("LEGATUS_SAMPLE_KIND", "openai")
+            .env("LEGATUS_SAMPLE_URL", api.url())
+            .env("LEGATUS_SAMPLE_KEY", TOKEN)
+            .env("LEGATUS_SAMPLE_MODEL", "a")
+            .env("LEGATUS_SAMPLE_SCAN", "false");
+        if model == "b" {
+            cmd.args(["--model", "b"]);
+        }
+        succeeds(&cmd.output().unwrap());
+        api.models(json!([{"id":"a"},{"id":"b"}]));
+        assert_eq!(api.chat(answer("stop", "ok"))["model"], model);
+        succeeds(&api.place.run(&["wait", model]));
+    }
+}
+
+#[test]
+fn waits_on_rate_refusals_while_another_request_finishes() {
+    let api = Api::new("rates");
+    api.start("slow", "hi");
+    let mut wait = api.place.command(&["wait", "slow"]).stderr(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut progress = BufReader::new(wait.stderr.take().unwrap()).lines();
+    let started = Instant::now();
+    reply(api.receive("/v1/models"), 429, json!({"error":"busy"}), Some("1"));
+    let note = progress.next().unwrap().unwrap();
+    assert!(note.contains("429") && note.contains("busy") && note.contains("Retry-After"), "{note}");
+    api.models(json!([{"id":"a"}]));
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    let refused = api.receive("/v1/chat/completions");
+    let first = Instant::now();
+    reply(refused, 429, json!({"error":"later"}), None);
+    assert!(progress.next().unwrap().unwrap().contains("later"));
+    api.start("fast", "hi");
+    api.models(json!([{"id":"b"}]));
+    api.chat(answer("stop", "ok"));
+    succeeds(&api.place.run(&["wait", "fast"]));
+    let second = api.receive("/v1/chat/completions");
+    let delay = first.elapsed();
+    let again = Instant::now();
+    reply(second, 429, json!({"error":"still busy"}), None);
+    api.chat(answer("stop", "back"));
+    assert!(again.elapsed() > delay);
+    assert_eq!(succeeds(&wait.wait_with_output().unwrap()), "back");
+}
+
+#[test]
+fn a_queued_followup_uses_the_preceding_answer_and_its_own_files() {
+    let api = Api::new("queued");
+    api.start("a", "question");
+    let model = json!([{"id":"one","context_window":60000,"max_completion_tokens":12345}]);
+    api.models(model.clone());
+    fs::write(api.place.folder.join("lines"), "extra").unwrap();
+    succeeds(&api.command(&["say", "a", "next", "--files", "lines"]).output().unwrap());
+    let first = api.chat(answer("stop", "answer"));
+    api.models(model);
+    let second = api.chat(answer("stop", "last"));
+    assert_eq!(succeeds(&api.place.run(&["wait", "a"])), "last");
+    assert_eq!(second["messages"][1]["content"], "answer");
+    assert_eq!(second["messages"][2]["content"], "next\n\nextra");
+    assert_eq!(first["max_completion_tokens"], 12345);
+    assert!(api.log("a").contains("60000"));
+}
+
+#[test]
+fn sensitive_files_are_refused_before_their_text_is_read() {
+    let api = Api::new("files");
+    api.configure(&api.url(), true);
+    fs::write(api.place.folder.join(".env"), "just a word").unwrap();
+    let error = fails(&api.command(&["start", "a", "hi", "--with", "sample", ".env"]).output().unwrap());
+    assert!(error.contains("sensitive file"), "{error}");
+    assert!(api.server.try_recv().unwrap().is_none());
+}
+
+#[test]
+fn stop_during_an_open_request() {
+    let api = Api::new("cancel");
+    api.start("a", "hi");
+    api.models(json!([{"id":"a"}]));
+    let _held = api.receive("/v1/chat/completions");
+    succeeds(&api.place.run(&["stop", "a"]));
+    assert!(fails(&api.place.run(&["wait", "a"])).contains("cancelled"));
+}
+
+#[test]
+fn incomplete_answers_still_print() {
+    let api = Api::new("partial");
+    for (task, reason, words) in [("a", "length", "part"), ("b", "stop", r#"{"unfinished":"value"#), ("c", "stop", "the ending is")] {
+        let mut cmd = api.command(&["start", task, "hi", "--with", "sample"]);
+        if task == "c" {
+            cmd.args(["--ends-with", "END"]);
+        }
+        succeeds(&cmd.output().unwrap());
+        api.models(json!([{"id":"a"}]));
+        api.chat(answer(reason, words));
+        let output = api.place.run(&["wait", task]);
+        assert!(fails(&output).contains("incomplete"));
+        assert_eq!(text(&output.stdout), words);
+        assert!(api.log(task).contains("completion_tokens"));
+    }
+}
+
+#[test]
+fn scan_before_even_the_model_list_and_only_when_enabled() {
+    let api = Api::new("gate");
+    api.configure(&api.url(), true);
+    let terms = api.place.folder.join("home/terms");
+    let check = |task: &str, input: &str, expected: &str| {
+        let mut cmd = api.command(&["start", task, input, "--with", "sample"]);
+        if task == "missing" {
+            cmd.env("PATH", "").env_remove("GITLEAKS_BIN");
+        }
+        succeeds(&cmd.output().unwrap());
+        let error = fails(&api.place.run(&["wait", task]));
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains(input) && !api.log(task).contains(input));
+        assert!(api.server.try_recv().unwrap().is_none());
+    };
+    check("list", "ordinary text", "terms");
+    fs::write(&terms, "# private\nFictionalTown").unwrap();
+    check("word", "first\nfictionaltown", "line 2");
+    check("email", "first\nreader@example.org", "email");
+    check("host", "see http://studio.internal/docs", "private address");
+    check("author", "+Co-Authored-By: Someone", "author");
+    check("key", TOKEN, "provider key");
+    check("missing", "ordinary text", "gitleaks");
+    let fake = ["ghp_", &"abcdef123".repeat(4)].concat();
+    check("secret", &format!("first\n{fake}"), "gitleaks");
+    fs::write(api.place.file("safe", "txt"), "a different value").unwrap();
+    succeeds(
+        &api.command(&["start", "ok", "FictionalTown", "--with", "sample"])
+            .env("LEGATUS_SAMPLE_PRIVATE_WORDS", "safe.txt")
+            .output()
+            .unwrap(),
+    );
+    api.models(json!([{"id":"a"}]));
+    api.chat(answer("stop", "ok"));
+    succeeds(&api.place.run(&["wait", "ok"]));
+    succeeds(&api.command(&["say", "ok", "again"]).output().unwrap());
+    assert!(fails(&api.place.run(&["wait", "ok"])).contains("private word"));
+    assert!(api.server.try_recv().unwrap().is_none());
+    api.configure(&api.url(), false);
+    api.start("off", "reader@example.org");
+    api.models(json!([{"id":"a"}]));
+    api.chat(answer("stop", "ok"));
+    succeeds(&api.place.run(&["wait", "off"]));
+}

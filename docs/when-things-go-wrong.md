@@ -12,6 +12,14 @@ Then its log has what it said instead.
 If `start` doesn't come back at all, the agent hasn't answered yet. Some take a while the first time. If you don't want to wait
 any longer, `legatus stop` from another shell ends it.
 
+## A chat model doesn't answer
+
+Check `start` for configuration errors and `wait` for a failed scan, a server refusal or an incomplete answer.
+Scan line numbers count from the beginning of the outgoing conversation, including earlier answers. If a check
+finds private information, keep that material local. For an unavailable check, verify the private file and run
+`gitleaks version` in the same shell. A rate refusal appears on standard error while the request waits. Use
+`stop` to abandon it. Other refusals end the turn and are reported by `wait`.
+
 ## The agent ends in the middle
 
 `wait` tells you that `the agent ended before its turn did`, with the exit code, and its file ending in `.err` may say more.

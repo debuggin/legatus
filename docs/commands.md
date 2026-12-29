@@ -37,6 +37,43 @@ there.
 As long as an agent is at work on a task, a second `start` with that name is refused. Afterwards you can use the name again. The
 new agent then takes the place of the old one, whose conversation is still in the agent's own store.
 
+## Chat providers
+
+```sh
+legatus start labels "Label each row. Finish with END." --with orchard --model pear --ends-with END rows.txt -
+legatus wait labels
+legatus say labels "Check these extra rows too." --files more.txt
+legatus wait labels
+```
+
+Use `--with NAME` in place of the agent command. Put the provider options immediately after NAME. Each file contributes
+its UTF-8 text in order, separated by a blank line. Only the contents go to the model. A single dash reads standard input.
+`say` queues a follow-up if the request is still running. Each answer becomes part of the next request. A failed request
+ends the turn and discards any queued messages. Starting the task anew discards its local history.
+
+The [example configuration](../README.md#ask-a-chat-model) belongs in `~/.legatus/config.toml`, or in the directory named
+by `LEGATUS_HOME`. Each table under `providers` names one service. For `[providers.orchard]` the settings are as follows.
+
+| Setting | Environment override | Meaning |
+|---|---|---|
+| `kind` | `LEGATUS_ORCHARD_KIND` | `openai` for the chat completions API |
+| `url` | `LEGATUS_ORCHARD_URL` | Base URL including any version prefix. Use HTTPS for remote services. |
+| `key` | `LEGATUS_ORCHARD_KEY` | The file names a variable with `{ env = "ORCHARD_API_KEY" }`. The override contains the key itself. |
+| `model` | `LEGATUS_ORCHARD_MODEL` | Exact model ID. At start, `--model` wins. Otherwise omit this for a single model. The selected ID stays with the conversation. |
+| `scan` | `LEGATUS_ORCHARD_SCAN` | Write `true` for a third party. Use `false` only when you trust the destination with the full text. |
+| `private_words` | `LEGATUS_ORCHARD_PRIVATE_WORDS` | Required for scanning. An absolute path or a path relative to the configuration file. |
+
+The private file is UTF-8. Blank lines and lines starting with `#` are ignored. Matches ignore case. A word of letters,
+digits, dots, underscores or hyphens must stand between non-alphanumeric characters or at the ends of a line. Other
+phrases match anywhere. Scanning also checks for local identities, home paths, email, author lines, private addresses,
+key material, sensitive environment values and secrets detected by Gitleaks. Legatus refuses sensitive files such as
+`.env` and private key files before reading them. Review what you send even when scanning is on.
+
+`wait` prints the answer even when it is incomplete and then returns 1. An empty answer, an unfinished JSON object or
+array, and any finish reason other than `stop` fail. A model can stop in mid-sentence and still say `stop`.
+For an answer with a known ending, `--ends-with TEXT` checks the first answer after trimming whitespace. Include the
+instruction in your prompt too. Check row counts and content separately.
+
 ## say
 
 ```sh
@@ -88,3 +125,7 @@ places know nothing of each other's agents, so with a folder of its own, a scrip
 ACP that went to the agent (`>`) or came from it (`<`), with the time in milliseconds since 1970. `build-fix.err` has what the
 agent wrote to standard error, and what Legatus itself couldn't tell anybody. A new start under the same name begins the last
 two anew. When no agent is at work on a task, you can delete its files.
+
+For API tasks the JSON record holds the conversation, including file contents. The log records each prompt, answer,
+model limits, rate waits and the server's `usage` counts when supplied. Keep these files private. Legatus reads the
+API key from the environment each time a holder starts and leaves it out of records and diagnostics.
