@@ -89,14 +89,14 @@ is the middle one of 30, with the longest beside it.
 
 | What | Middle | Longest |
 |---|---|---|
-| `start`, until it is back and the agent works | 36 ms | 132 ms |
-| `say`, until the agent has the words | 5 ms | 6 ms |
-| `wait`, from the agent's last answer until it is back | 36 ms | 223 ms |
-| `stop`, until everything has ended | 42 ms | 273 ms |
+| `start`, until it is back and the agent works | 47 ms | 69 ms |
+| `say`, until the agent has the words | 8 ms | 10 ms |
+| `wait`, from the agent's last answer until it is back | 72 ms | 90 ms |
+| `stop`, until everything has ended | 81 ms | 92 ms |
 
 An agent at work costs you 2.3 MB of memory for Legatus's two processes, and no measurable processor time as long as it says
-nothing. Fifty agents, started at the same moment, all worked after 0.3 seconds, all had a message 0.14 seconds after we sent
-it, and were all stopped within 0.3 seconds. Together, their hundred processes took 117 MB.
+nothing. Fifty agents, started at the same moment, all worked after 0.4 seconds, all had a message 0.2 seconds after we sent
+it, and were all stopped within 0.4 seconds. Together, their hundred processes took 116 MB.
 
 For a very long turn we let the agent send five million updates, which made a log of 1 GB. The second half took as long as the
 first, and the process that wrote the log never grew beyond 1.6 MB. What it does grow with is the length of a single message,
