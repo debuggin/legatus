@@ -146,8 +146,14 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     let held = Held { order, place, left, mark: watch.mark, job };
     let done = tokio::select! {
         done = work(&held, tell, events, starter) => done,
-        // The record says that the turn is open, as it is.
-        _ = ended => Err("it was ended".into()),
+        // The record says that the turn is open, as it is, but not that nobody knows why.
+        _ = ended => {
+            let own = |kept: &Record| kept.holder == std::process::id() && kept.ended.is_empty();
+            if let Some(kept) = held.place.read()?.filter(own) {
+                let _ = held.place.write(&Record { ended: "it was stopped with --now".into(), ..kept });
+            }
+            Err("it was stopped with --now".into())
+        }
     };
     system::end_family(Some(job), &held.mark).map_err(|why| format!("something the agent started may still run: {why}"))?;
     guard.dismiss();

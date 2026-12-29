@@ -1,9 +1,10 @@
 # The commands
 
 You speak of an agent by the name of its task, which you choose when you start it. It may have letters, digits, dots, `_` and
-`-`, and begins with a letter or a digit. Every command prints what it has to say in one line that begins with that name, and
-returns 0 when it did what you asked. Otherwise it writes the reason to standard error and returns 1, or 2 when it didn't
-understand what you typed.
+`-`, and begins with a letter or a digit. What Legatus itself has to say about an agent is one line that begins with that name,
+so whatever `wait` prints without it are the agent's own words. A command returns 0 when it did what you asked. Otherwise it
+writes the reason to standard error and returns 1, or 2 when it can't tell which command you meant. `legatus help` lists them
+all.
 
 ## start
 
@@ -23,9 +24,9 @@ name and the first words you can say more, in any order:
 
 - `--session ID` goes on with a conversation that the agent had earlier, instead of a new one.
 - `--set OPTION=VALUE` sets something that the agent offers over ACP, such as its model. You can give the value or the name that
-  the agent shows for it, and it doesn't matter how you write small and capital letters. Afterwards Legatus looks at what the
-  agent says the option is. If that isn't what you wanted, nothing is started. An option the agent doesn't have is a quick way
-  to see all it offers: `--set ?=?` ends with the list.
+  the agent shows for it, in small or capital letters. The option's own name has to be written as the agent writes it.
+  Afterwards Legatus looks at what the agent says the option is. If that isn't what you wanted, nothing is started. An option
+  the agent doesn't have is a quick way to see all it offers: `--set ?=?` ends with the list.
 - `--env NAME=VALUE` gives the agent a variable in its environment.
 
 You can use `--set` and `--env` as often as you need, and both stay with the agent. Whenever it is taken up again, by whomever,
@@ -33,8 +34,8 @@ it has the same folder, options and variables. All other variables are those of 
 down, because there are often keys among them. What you name with `--env` is written to the disk as it is, so never put a key
 there.
 
-A name that has been used before can be used again. The new agent then takes the place of the old one, whose conversation is
-still in the agent's own store.
+As long as an agent is at work on a task, a second `start` with that name is refused. Afterwards you can use the name again. The
+new agent then takes the place of the old one, whose conversation is still in the agent's own store.
 
 ## say
 
@@ -55,7 +56,7 @@ legatus wait build-fix
 ```
 
 This ends when the agent does, and prints the last thing it said. Any number of shells can wait for the same agent, and if it
-has ended already, you get its last words straight away, as often as you ask.
+has ended already, you get its last words straight away, as often as you ask. If you interrupt `wait`, the agent works on.
 
 It returns 0 only if the agent says that it has finished. If its turn ended in another way, `wait` returns 1 and tells you how,
 for instance `build-fix: its turn ended: cancelled, session ...`. If you should know something else about the turn, such as a
@@ -71,7 +72,8 @@ This tells the agent to end its turn, waits until it has done that and written i
 started. You read `build-fix: ended, session ...`, or `build-fix: no agent runs` if there was nothing to stop. The conversation
 is still there, and `say` goes on with it.
 
-An agent that doesn't react any more is ended with `legatus stop build-fix --now`, without being asked.
+An agent that doesn't react any more is ended with `legatus stop build-fix --now`, without being asked. Its last words are lost
+then, and `wait` tells you that it was stopped with `--now`.
 
 An agent's window is part of the agent. If it opened an editor or a browser that wasn't running before, that ends with it, and
 so does whatever you have opened from there yourself. In the same way, an agent that another agent has started with Legatus

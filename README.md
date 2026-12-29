@@ -39,7 +39,8 @@ legatus stop build-fix
 ```
 
 If you have no agent at hand, or want to see Legatus work before you trust it with one, take the small agent from our tests.
-It needs no account and no model. The build above has put it beside the program:
+It needs no account and no model. The build above has put it beside the program. It leaves a few small files named `session-...`
+where it works, so start it in an empty folder, with its whole path if that is somewhere else:
 
 ```sh
 legatus start trial work -- target/release/examples/test_agent
@@ -47,11 +48,13 @@ legatus say trial enough
 legatus wait trial
 ```
 
-Told to `work`, it starts a script and goes on until it hears `enough`. Then `wait` prints its last words, `heard enough`.
+Told to `work`, it starts a script and goes on until it hears `enough`. Then `wait` prints its last words, `heard enough`. If
+`start` adds that the agent `ends with whoever started it`, your shell runs inside another program that lets nothing out of its
+hands, and [this is what it means](docs/when-things-go-wrong.md#somebody-ends-legatus-or-the-shell-it-was-started-from).
 
-The agent gets the environment of your shell, keys included, and Legatus writes none of that down. If a variable should stay with
-the agent whenever it is taken up again, name it at the start with `--env NAME=VALUE`. **That one is written to the disk, so
-never put a key there.**
+The agent gets the environment of your shell, keys included, and Legatus writes none of that down. If a variable should stay
+with the agent whenever it is taken up again, name it at the start with `--env NAME=VALUE`. **That one is written to the disk,
+so never put a key there.**
 
 [The commands](docs/commands.md) has everything they take, print and return.
 
@@ -59,7 +62,8 @@ never put a key there.**
 
 Run `git pull` in the folder you cloned, build, and give `target/release/legatus install` again. You don't have to wait for
 your agents: those that are at work go on in the version they began with, and the new one speaks to them, waits for them and
-stops them just the same. The version before it stays beside it, and `~/.legatus/legatus-before install` takes you back.
+stops them just the same. If it differs from the one you had, that one stays beside it, and `~/.legatus/legatus-before install`
+takes you back.
 
 `~/.legatus/legatus uninstall` takes Legatus out again. It won't while agents are at work in it, and tells you which ones. What
 it kept of your agents stays in `~/.legatus/agents` until you delete it.

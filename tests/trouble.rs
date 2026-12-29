@@ -149,6 +149,7 @@ fn an_agent_that_does_not_answer_a_stop_can_be_ended() {
     assert_eq!(place.alive("one"), 0);
     succeeds(&stops.wait_with_output_of());
     until("the turn is over", || place.turn("one") == "over, closed");
+    assert!(fails(&place.run(&["wait", "one"])).contains("its turn ended: it was stopped with --now"));
 }
 
 trait Finished {

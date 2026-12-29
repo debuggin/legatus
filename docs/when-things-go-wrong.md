@@ -5,16 +5,18 @@ what you see.
 
 ## The agent doesn't start
 
-`start` returns 1 and says why. The program may not be there (`program not found`). It may not be signed in, which you can only do with the agent's own program, because Legatus never signs in for you.
-Or it doesn't speak ACP with the arguments you gave it. Then its log has what it said instead.
+`start` returns 1 and says why. The program may not be there (`program not found`). It may not be signed in, which you can only
+do with the agent's own program, because Legatus never signs in for you. Or it doesn't speak ACP with the arguments you gave it.
+Then its log has what it said instead.
 
 If `start` doesn't come back at all, the agent hasn't answered yet. Some take a while the first time. If you don't want to wait
 any longer, `legatus stop` from another shell ends it.
 
 ## The agent ends in the middle
 
-`wait` tells you that `the agent ended before its turn did`, with the exit code, and its file ending in `.err` may say more. What
-the agent had started has ended with it. The conversation is still there. `say` goes on with it, and a simple "go on" is often enough.
+`wait` tells you that `the agent ended before its turn did`, with the exit code, and its file ending in `.err` may say more.
+What the agent had started has ended with it. The conversation is still there. `say` goes on with it, and a simple "go on" is
+often enough.
 
 ## Somebody ends Legatus, or the shell it was started from
 
