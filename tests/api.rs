@@ -5,7 +5,9 @@ mod server;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use place::{Place, fails, succeeds, text};
@@ -14,6 +16,120 @@ use server::{answer, reply};
 use tiny_http::{Request, Server};
 
 const TOKEN: &str = "fictional-test-value";
+
+#[test]
+fn a_long_answer_crosses_a_proxy_that_cuts_silent_connections() {
+    let api = Api::new("proxy");
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    api.configure(&format!("http://{}/v1", proxy.local_addr().unwrap()), false);
+    let origin = api.server.server_addr().to_ip().unwrap();
+    let relay = thread::spawn(move || {
+        let (client, _) = proxy.accept().unwrap();
+        let server = TcpStream::connect(origin).unwrap();
+        server.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let _ = std::io::copy(&mut &client, &mut &server);
+                let _ = server.shutdown(Shutdown::Write);
+            });
+            let result = std::io::copy(&mut &server, &mut &client);
+            let _ = client.shutdown(Shutdown::Both);
+            result
+        })
+    });
+    api.start("a", "hi");
+    api.models(json!([{"id":"a"}]));
+    let mut request = api.receive("/v1/chat/completions");
+    let body: Value = serde_json::from_reader(request.as_reader()).unwrap();
+    let start = Instant::now();
+    let mut writer = request.into_writer();
+    let stream = body["stream"] == true;
+    if stream {
+        open_stream(&mut writer);
+    }
+    for letter in "marble".chars() {
+        thread::sleep(Duration::from_millis(100));
+        if stream {
+            delta(&mut writer, &letter.to_string());
+        }
+    }
+    if stream {
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        write!(
+            writer,
+            "data: {}\r\n\r\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+            json!({"choices":[],"usage":{"completion_tokens":6}})
+        )
+        .unwrap();
+    } else {
+        let _ = write!(writer, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}", answer("stop", "marble"));
+    }
+    drop(writer);
+    let output = api.place.run(&["wait", "a"]);
+    eprintln!("stream={stream} elapsed={:?} proxy={:?}", start.elapsed(), relay.join().unwrap());
+    assert_eq!(succeeds(&output), "marble");
+    assert!(api.log("a").contains("\"completion_tokens\":6"));
+}
+
+fn open_stream(writer: &mut impl Write) {
+    write!(writer, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n: ready\n\n").unwrap();
+}
+
+fn delta(writer: &mut impl Write, text: &str) {
+    writeln!(writer, "data: {}\n", json!({"choices":[{"index":0,"delta":{"content":text}}]})).unwrap();
+    writer.flush().unwrap();
+}
+
+#[test]
+fn interrupted_streams_keep_their_text_without_replaying_or_leaking_a_key() {
+    for task in ["cancel", "now", "eof", "length", "error"] {
+        let api = Api::new(task);
+        api.start(task, "hi");
+        api.models(json!([{"id":"a"}]));
+        let mut req = api.receive("/v1/chat/completions");
+        let _: Value = serde_json::from_reader(req.as_reader()).unwrap();
+        let mut writer = req.into_writer();
+        open_stream(&mut writer);
+        delta(&mut writer, "first fictional-");
+        delta(&mut writer, "test-value");
+        match task {
+            "cancel" | "now" => {
+                thread::sleep(Duration::from_millis(100));
+                let mut cmd = api.place.command(&["stop", task]);
+                if task == "now" {
+                    cmd.arg("--now");
+                }
+                succeeds(&cmd.output().unwrap());
+            }
+            "eof" => delta(&mut writer, "more"),
+            "length" => write!(
+                writer,
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"finish_reason":"length"}],"usage":{"completion_tokens":7}})
+            )
+            .unwrap(),
+            _ => write!(writer, "data: {}\n\n", json!({"error":{"message":format!("denied {TOKEN}")}})).unwrap(),
+        }
+        drop(writer);
+        let output = api.place.run(&["wait", task]);
+        let why = fails(&output);
+        assert!(
+            why.contains(match task {
+                "now" => "--now",
+                "cancel" => "cancelled",
+                "error" => "denied",
+                "length" => "length",
+                _ => "incomplete",
+            }),
+            "{why}"
+        );
+        let expected = if task == "eof" { "first [redacted]more" } else { "first [redacted]" };
+        assert_eq!(text(&output.stdout), expected, "{task}");
+        assert!(!api.log(task).contains(TOKEN) && !why.contains(TOKEN));
+        assert!(api.server.try_recv().unwrap().is_none());
+    }
+}
 
 struct Api {
     place: Place,

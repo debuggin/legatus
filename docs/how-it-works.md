@@ -35,6 +35,10 @@ scanning is enabled. Then it reads `GET models` and sends the messages to `POST 
 If the service advertises `max_completion_tokens` instead, the request uses that name. Without an advertised
 output length it leaves the field out. Only the service knows how its tokenizer counts the input.
 
+The holder requests a stream with usage counts so that an idle proxy can see the answer arriving. It also accepts a
+single JSON response. It reads through the final usage event to the stream's `[DONE]` marker. If the stream breaks or
+you stop it, `wait` prints the text received so far and returns 1. Legatus sets no deadline on the answer or its pauses.
+
 On HTTP 429 the holder waits for `Retry-After` (seconds or an HTTP date). Without that header it starts at one
 second and doubles the delay on successive refusals. Each task waits independently. The pipe gives every
 `wait` the current reason and any new waits. A stop drops the request or timer. The remote service may still

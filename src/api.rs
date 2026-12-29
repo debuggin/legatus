@@ -6,7 +6,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::time::{Duration, SystemTime};
 
-use reqwest::{Client, RequestBuilder, StatusCode, header::RETRY_AFTER};
+use futures::StreamExt;
+use reqwest::{
+    Client, RequestBuilder, Response, StatusCode,
+    header::{CONTENT_TYPE, RETRY_AFTER},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -129,10 +133,10 @@ pub async fn run(
     starter.report(Ok(record.session.clone()));
     let mut pending = VecDeque::from([order.words.expect("a chat message")]);
     while let Some(words) = pending.pop_front() {
-        record.words.clear();
+        let mut answer = Answer::default();
         record.ended.clear();
         let result = {
-            let request = api.ask(record.chat.as_mut().unwrap(), words, &mut record.words);
+            let request = api.ask(record.chat.as_mut().unwrap(), &words, &mut answer);
             tokio::pin!(request);
             loop {
                 tokio::select! {
@@ -148,7 +152,18 @@ pub async fn run(
                 }
             }
         };
-        record.chat.as_mut().unwrap().ending = None;
+        // Keep complete events even if stop dropped the request. A key can span several deltas.
+        let chat = record.chat.as_mut().unwrap();
+        record.words = api.provider.redact(&answer.text);
+        if !record.words.is_empty() || answer.reason.is_some() || !answer.usage.is_null() {
+            api.log(json!({"answer":record.words,"finish_reason":answer.reason,"usage":answer.usage}))?;
+        }
+        if !record.words.is_empty() {
+            chat.messages.push(Message { role: "user".into(), content: words });
+            chat.messages.push(Message { role: "assistant".into(), content: record.words.clone() });
+        }
+        let ending = chat.ending.take();
+        let result = result.and_then(|()| complete(answer.reason.as_deref().unwrap_or("missing"), &record.words, ending.as_deref()));
         if let Err(error) = result {
             record.ended = api.provider.redact(&error);
             if !pending.is_empty() {
@@ -178,19 +193,19 @@ impl Api {
         writeln!(self.log, "{time} {}", self.provider.redact(&entry.to_string())).map_err(|why| format!("log: {why}"))
     }
 
-    async fn send(&mut self, request: RequestBuilder) -> Result<Value> {
+    async fn send(&mut self, request: RequestBuilder) -> Result<Response> {
         let request = request.bearer_auth(&self.provider.key);
         // Retry-After is measured in seconds. Start with one unit and double only this request's delay.
         let mut delay = Duration::from_secs(1);
         loop {
             let response = request.try_clone().expect("a buffered request").send().await.map_err(network)?;
             let status = response.status();
+            if status.is_success() {
+                return Ok(response);
+            }
             let retry = response.headers().get(RETRY_AFTER).and_then(|h| h.to_str().ok()).and_then(retry_after);
             let bytes = response.bytes().await.map_err(network)?;
             let parsed = serde_json::from_slice::<Value>(&bytes);
-            if status.is_success() {
-                return parsed.map_err(|_| "the server returned invalid JSON".into());
-            }
             let raw = String::from_utf8_lossy(&bytes);
             let error = parsed.as_ref().ok().and_then(|v| v.get("error"));
             let message = error.and_then(|e| e["message"].as_str().or_else(|| e.as_str())).unwrap_or(&raw);
@@ -209,18 +224,18 @@ impl Api {
         }
     }
 
-    async fn ask(&mut self, chat: &mut Chat, words: String, answer: &mut String) -> Result<()> {
+    async fn ask(&mut self, chat: &mut Chat, words: &str, answer: &mut Answer) -> Result<()> {
         if words.contains(&self.provider.key) {
             return Err("message contains the provider key".into());
         }
-        let mut messages = chat.messages.clone();
-        messages.push(Message { role: "user".into(), content: words });
+        let prompt = Message { role: "user".into(), content: words.into() };
+        let messages: Vec<_> = chat.messages.iter().chain([&prompt]).collect();
         if let Some(path) = &self.provider.scan {
             let text = messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
             scan::check(path, &text).await?;
         }
 
-        let list = self.send(self.client.get(format!("{}/models", self.provider.url))).await?;
+        let list = self.send(self.client.get(format!("{}/models", self.provider.url))).await?.json::<Value>().await.map_err(network)?;
         let models = list["data"].as_array().ok_or("no model list in the server's reply")?;
         let model = match &chat.model {
             Some(name) => models.iter().find(|m| m["id"] == *name),
@@ -236,7 +251,7 @@ impl Api {
             return Err("invalid model id".into());
         }
         chat.model = Some(id.into());
-        let mut body = json!({"model":id,"messages":messages});
+        let mut body = json!({"model":id,"messages":messages,"stream":true,"stream_options":{"include_usage":true}});
         let context = model["context_length"].as_u64().or_else(|| model["context_window"].as_u64());
         let maximum = model["max_output_tokens"].as_u64().or_else(|| model["max_completion_tokens"].as_u64());
         if let Some(max) = maximum {
@@ -245,15 +260,49 @@ impl Api {
         }
         self.log(json!({"model":id,"context_length":context,"max_tokens":maximum,"prompt":messages.last()}))?;
         let response = self.send(self.client.post(format!("{}/chat/completions", self.provider.url)).json(&body)).await?;
-        let choice = &response["choices"][0];
-        let reason = choice["finish_reason"].as_str().unwrap_or("missing");
-        *answer = self.provider.redact(choice["message"]["content"].as_str().unwrap_or_default());
-        self.log(json!({"answer":answer,"finish_reason":reason,"usage":response["usage"]}))?;
-        if !answer.is_empty() {
-            messages.push(Message { role: "assistant".into(), content: answer.clone() });
-            chat.messages = messages;
+        answer.read(response).await
+    }
+}
+
+#[derive(Default)]
+struct Answer {
+    text: String,
+    reason: Option<String>,
+    usage: Value,
+}
+
+impl Answer {
+    async fn read(&mut self, response: Response) -> Result<()> {
+        let kind = response.headers().get(CONTENT_TYPE).and_then(|h| h.to_str().ok()).unwrap_or_default();
+        if !kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/event-stream") {
+            return self.accept(response.json().await.map_err(network)?);
         }
-        complete(reason, answer, chat.ending.as_deref())
+        let mut events = sse_stream::SseStream::from_bytes_stream(response.bytes_stream());
+        while let Some(event) = events.next().await {
+            let Some(data) = event.map_err(|_| "incomplete answer (stream interrupted)")?.data else { continue };
+            if data.trim() == "[DONE]" {
+                return Ok(());
+            }
+            self.accept(serde_json::from_str(&data).map_err(|_| "incomplete answer (invalid stream event)")?)?;
+        }
+        Err("incomplete answer (stream ended without [DONE])".into())
+    }
+
+    fn accept(&mut self, mut part: Value) -> Result<()> {
+        if !part["usage"].is_null() {
+            self.usage = part["usage"].take();
+        }
+        if let Some(error) = part.get("error").filter(|error| !error.is_null()) {
+            return Err(error["message"].as_str().or_else(|| error.as_str()).map(str::to_owned).unwrap_or_else(|| error.to_string()));
+        }
+        let choice = &part["choices"][0];
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            self.reason = Some(reason.into());
+        }
+        if let Some(words) = choice["delta"]["content"].as_str().or_else(|| choice["message"]["content"].as_str()) {
+            self.text.push_str(words);
+        }
+        Ok(())
     }
 }
 
