@@ -30,7 +30,8 @@ name and the first words you can say more, in any order:
 
 You can use `--set` and `--env` as often as you need, and both stay with the agent. Whenever it is taken up again, by whomever,
 it has the same folder, options and variables. All other variables are those of the shell that takes it up. We never write those
-down, because there are often keys among them. What you name with `--env` is written down, so don't name a key.
+down, because there are often keys among them. What you name with `--env` is written to the disk as it is, so never put a key
+there.
 
 A name that has been used before can be used again. The new agent then takes the place of the old one, whose conversation is
 still in the agent's own store.

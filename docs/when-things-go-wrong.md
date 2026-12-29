@@ -13,8 +13,8 @@ any longer, `legatus stop` from another shell ends it.
 
 ## The agent ends in the middle
 
-`wait` tells you that `the agent ended before its turn did`, with the exit code, and its file ending in `.err` may say more. The
-conversation is still there. `say` goes on with it, and a simple "go on" is often enough.
+`wait` tells you that `the agent ended before its turn did`, with the exit code, and its file ending in `.err` may say more. What
+the agent had started has ended with it. The conversation is still there. `say` goes on with it, and a simple "go on" is often enough.
 
 ## Somebody ends Legatus, or the shell it was started from
 

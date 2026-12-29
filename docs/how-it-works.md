@@ -36,6 +36,9 @@ own, and what they start is in no job at all. The one thing that goes from every
 agent gets a variable, `LEGATUS_AGENTS`, that names the holder, and whoever has it belongs to the agent, even if the process in
 between has long ended.
 
+All of that ends together with the agent, also when the agent crashes. It has to: a script that runs on would keep the agent's
+output open, and the holder would go on listening to somebody who isn't there any more.
+
 ## The guard
 
 A holder that is killed can't tidy up any more. That is the guard's work. All it does is wait for the end of the holder. If the

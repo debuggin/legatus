@@ -49,6 +49,10 @@ legatus wait trial
 
 Told to `work`, it starts a script and goes on until it hears `enough`. Then `wait` prints its last words, `heard enough`.
 
+The agent gets the environment of your shell, keys included, and Legatus writes none of that down. If a variable should stay with
+the agent whenever it is taken up again, name it at the start with `--env NAME=VALUE`. **That one is written to the disk, so
+never put a key there.**
+
 [The commands](docs/commands.md) has everything they take, print and return.
 
 ## Update it, or take it out
@@ -70,8 +74,8 @@ it kept of your agents stays in `~/.legatus/agents` until you delete it.
   permission all the same, the answer is no. `wait` tells you what it asked for.
 - It sets no limits of its own. An agent may work for days, and `wait` waits for days.
 
-We use it with Antigravity every day. It says nothing to an agent that isn't in ACP, so others that speak it should work as
-well, but we haven't tried them.
+We built it for Antigravity, and that is the only agent we have used it with so far. It says nothing to an agent that isn't in
+ACP, so others that speak it should work as well, but we haven't tried them.
 
 ## How fast it is
 
@@ -117,4 +121,4 @@ few seconds, all of them in `target`, and needs neither an account nor a model.
 
 ## Licence
 
-There is none yet.
+Apache-2.0. The full text is in [LICENSE](LICENSE).

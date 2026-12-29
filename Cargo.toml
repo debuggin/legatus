@@ -3,6 +3,7 @@ name = "legatus"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.101"
+license = "Apache-2.0"
 publish = false
 description = "Starts an agent that speaks ACP, speaks to it while it works, waits for it and stops it"
 
