@@ -1,0 +1,3 @@
+# Git for Windows also has a link.exe, so the linker is the one that comes with Rust.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
