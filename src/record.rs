@@ -25,7 +25,7 @@ pub struct Record {
     pub environment: Vec<(String, String)>,
     /// The process number of the holder.
     pub holder: u32,
-    /// The agent has not said that its turn is over: it works, or it went away in the middle.
+    /// The agent works, or it went away before it had ended its turn and written that down.
     pub open: bool,
     /// How the last turn ended: `end_turn`, `cancelled` or another reason of ACP's, or an error in words.
     pub ended: String,

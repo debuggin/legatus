@@ -255,7 +255,7 @@ fn words_said_while_an_agent_ends_take_it_up_again() {
     fs::write(place.folder.join("linger"), "").expect("a file");
     place.start("one", "linger");
     // Its turn is over now, but the holder waits for its end.
-    until("the turn is over", || place.record("one")["open"] == false);
+    until("the turn is over", || place.record("one")["ended"] == "end_turn");
     let mut says: Vec<_> = ["a", "b", "c", "d"].map(|word| place.background(&["say", "one", word])).into();
     fs::remove_file(place.folder.join("linger")).expect("it goes");
     for say in &mut says {
@@ -267,6 +267,21 @@ fn words_said_while_an_agent_ends_take_it_up_again() {
         fs::read_to_string(place.folder.join(place.session("one") + ".said")).expect("words").lines().map(str::to_owned).collect();
     said.sort();
     assert_eq!(said, ["a", "b", "c", "d", "enough", "linger"]);
+}
+
+/// The agent has answered everything, but not written it down yet.
+#[test]
+fn a_holder_that_is_killed_while_the_agent_ends_leaves_no_half_written_turn() {
+    let place = Place::new("half");
+    fs::write(place.folder.join("linger"), "").expect("a file");
+    place.start("one", "work");
+    succeeds(&place.run(&["say", "one", "enough"]));
+    until("the turn is over", || place.record("one")["ended"] == "end_turn");
+    assert_eq!(place.turn("one"), "over");
+    place.kill_the_holder("one");
+    fs::remove_file(place.folder.join("linger")).expect("it goes");
+    until("the turn is written down", || place.turn("one") == "over, closed");
+    assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard enough");
 }
 
 /// The form in which a command speaks to a holder, and the record, are those of every version, since a newer one is installed while agents work.

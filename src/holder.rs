@@ -253,10 +253,15 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     {
         record.ended = why;
     }
-    place.write(&record).map_err(|why| format!("how the turn ended could not be written down: {why}"))?;
     // An agent may answer that a turn is over, and that the conversation is closed, before it has written that down itself, and nothing in ACP says
-    // when it has. Its own end does, and it comes by itself now that its input is closed.
-    agent.wait().await.map(drop).map_err(|why| format!("the agent's end cannot be waited for: {why}"))
+    // when it has. Its own end does, and it comes by itself now that its input is closed. Until then the turn counts as open: whoever is ended in
+    // between leaves it to the next one.
+    let over = !mem::replace(&mut record.open, true);
+    let written = place.write(&record);
+    agent.wait().await.map_err(|why| format!("the agent's end cannot be waited for: {why}"))?;
+    record.open = !over;
+    let written = if over { written.and_then(|()| place.write(&record)) } else { written };
+    written.map_err(|why| format!("how the turn ended could not be written down: {why}"))
 }
 
 /// An agent that is not signed in says so in an error of its own.
