@@ -3,7 +3,7 @@
 //!
 //! Words: `work` starts a script with a child and keeps the turn open until it is told `enough`; `leave` does the same with a script that is not in
 //! the agent's job, as with a program from the Microsoft Store, and whose parent is gone; `hang` keeps the turn open whatever comes; `die` ends the
-//! agent; `fail` answers with an error; `ask` asks for permission; `recall` tells all that was said to it before; `options` tells how they are set;
+//! agent, and `crash` does that after it has started the script; `fail` answers with an error; `ask` asks for permission; `recall` tells all that was said to it before; `options` tells how they are set;
 //! `environment` tells the variables TEST_WORD and TEST_KEY; `nest` does as `work` and
 //! starts an agent of its own with legatus, on the task `inner`; `huge` says 20 MB in one line; `flood` and a number sends so many updates; `when` tells the time in microseconds; `quiet` says nothing; `linger` keeps
 //! the agent from ending as long as the file `linger` is there; anything else is said back.
@@ -272,11 +272,17 @@ fn prompt(
         return end(session, responder, StopReason::EndTurn);
     }
     match words {
-        "work" | "hang" | "leave" | "nest" => {
+        "work" | "hang" | "leave" | "nest" | "crash" => {
             say(client, session, "working")?;
             let script = file(session, "script");
             let started = if words == "leave" { start_outside("leaves", &script) } else { start("script", &script) };
             started.map_err(Error::into_internal_error)?;
+            if words == "crash" {
+                while !file(session, "child").exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                std::process::exit(7);
+            }
             if words == "nest" {
                 let legatus = Command::new(std::env::var("TEST_LEGATUS").map_err(Error::into_internal_error)?)
                     .args(["start", "inner", "work", "--"])

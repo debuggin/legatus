@@ -123,16 +123,20 @@ fn a_turn_that_nobody_could_end_is_ended_by_the_next_command() {
     until("the turn is over", || place.turn("three") == "over, closed" && place.alive("three") == 0);
 }
 
+/// What it had started runs on after a crash, and holds its output open.
 #[test]
 fn an_agent_that_goes_away_is_named_and_can_be_taken_up_again() {
-    let place = Place::new("dies");
-    place.start("one", "die");
-    let why = fails(&place.run(&["wait", "one"]));
-    assert!(why.contains("the agent ended before its turn did (exit code: 7)") && why.contains(&place.session("one")), "{why}");
-    assert_eq!(place.turn("one"), "over, closed");
-    assert_eq!(fails(&place.run(&["wait", "one"])), why, "a second wait");
-    succeeds(&place.run(&["say", "one", "recall"]));
-    assert_eq!(succeeds(&place.run(&["wait", "one"])), "die, recall");
+    for words in ["die", "crash"] {
+        let place = Place::new(words);
+        place.start("one", words);
+        until("its end is written down", || place.record("one")["ended"] != "");
+        let why = fails(&place.run(&["wait", "one"]));
+        assert!(why.contains("the agent ended before its turn did (exit code: 7)") && why.contains(&place.session("one")), "{why}");
+        assert_eq!((place.turn("one").as_str(), place.alive("one")), ("over, closed", 0));
+        assert_eq!(fails(&place.run(&["wait", "one"])), why, "a second wait");
+        succeeds(&place.run(&["say", "one", "recall"]));
+        assert_eq!(succeeds(&place.run(&["wait", "one"])), format!("{words}, recall"));
+    }
 }
 
 #[test]

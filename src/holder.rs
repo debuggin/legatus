@@ -111,6 +111,7 @@ struct Held {
     /// The task's record of a turn that is still open.
     left: Option<Record>,
     mark: String,
+    job: &'static system::Job,
 }
 
 async fn run(order: Order, starter: &mut Starter) -> Result<()> {
@@ -142,7 +143,7 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     let (tell, events) = mpsc::unbounded_channel();
     let (end, ended) = oneshot::channel();
     tokio::spawn(serve(place.pipe(), pipe, tell.clone(), end));
-    let held = Held { order, place, left, mark: watch.mark };
+    let held = Held { order, place, left, mark: watch.mark, job };
     let done = tokio::select! {
         done = work(&held, tell, events, starter) => done,
         // The record says that the turn is open, as it is.
@@ -212,6 +213,16 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     let (Some(input), Some(output)) = (agent.stdin.take(), agent.stdout.take()) else { unreachable!("both are piped") };
     let log = OpenOptions::new().create(true).append(true).open(place.file("log")).map_err(|why| format!("log: {why}"))?;
 
+    // Whatever the agent has started may hold the agent's output open, and nobody would see that the agent itself has gone. So all of it ends with the
+    // agent, and the last lines are still read.
+    let (job, mark) = (held.job, held.mark.clone());
+    let mut end = tokio::spawn(async move {
+        let status = agent.wait().await;
+        // Who can't be ended here is named when the holder tries once more.
+        let _ = system::end_family(Some(job), &mark);
+        status
+    });
+
     let mut record = None;
     let gone = Arc::new(AtomicBool::new(false));
     let lines = lines(input, output, log, tell.clone(), gone.clone());
@@ -238,11 +249,12 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
         .await;
 
     // Who has closed its output has ended, or is about to, since its input is closed now as well.
-    let status = if gone.load(Ordering::Relaxed) { agent.wait().await.ok() } else { None };
+    let status = if gone.load(Ordering::Relaxed) { Some((&mut end).await) } else { None };
+    let waited = status.is_some();
     let why = match (status, spoken) {
-        (Some(status), _) => Some(format!("the agent ended before its turn did ({status})")),
-        (None, Err(why)) => Some(told(&why)),
-        (None, Ok(())) => None,
+        (Some(Ok(Ok(status))), _) => Some(format!("the agent ended before its turn did ({status})")),
+        (_, Err(why)) => Some(told(&why)),
+        (_, Ok(())) => None,
     };
     let Some(mut record) = record else {
         let why = why.unwrap_or_else(|| "it had no conversation".into());
@@ -258,7 +270,9 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     // between leaves it to the next one.
     let over = !mem::replace(&mut record.open, true);
     let written = place.write(&record);
-    agent.wait().await.map_err(|why| format!("the agent's end cannot be waited for: {why}"))?;
+    if !waited {
+        end.await.map_err(|why| why.to_string())?.map_err(|why| format!("the agent's end cannot be waited for: {why}"))?;
+    }
     record.open = !over;
     let written = if over { written.and_then(|()| place.write(&record)) } else { written };
     written.map_err(|why| format!("how the turn ended could not be written down: {why}"))
