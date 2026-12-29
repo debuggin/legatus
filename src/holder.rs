@@ -112,6 +112,8 @@ struct Held {
     left: Option<Record>,
     mark: String,
     job: &'static system::Job,
+    /// The agent has gone, and with it all that it had started.
+    alone: Arc<AtomicBool>,
 }
 
 async fn run(order: Order, starter: &mut Starter) -> Result<()> {
@@ -143,7 +145,7 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     let (tell, events) = mpsc::unbounded_channel();
     let (end, ended) = oneshot::channel();
     tokio::spawn(serve(place.pipe(), pipe, tell.clone(), end));
-    let held = Held { order, place, left, mark: watch.mark, job };
+    let held = Held { order, place, left, mark: watch.mark, job, alone: Arc::default() };
     let done = tokio::select! {
         done = work(&held, tell, events, starter) => done,
         // The record says that the turn is open, as it is, but not that nobody knows why.
@@ -155,7 +157,9 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
             Err("it was stopped with --now".into())
         }
     };
-    system::end_family(Some(job), &held.mark).map_err(|why| format!("something the agent started may still run: {why}"))?;
+    if !held.alone.load(Ordering::Relaxed) {
+        system::end_family(Some(job), &held.mark).map_err(|why| format!("something the agent started may still run: {why}"))?;
+    }
     guard.dismiss();
     done
 }
@@ -221,11 +225,11 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
 
     // Whatever the agent has started may hold the agent's output open, and nobody would see that the agent itself has gone. So all of it ends with the
     // agent, and the last lines are still read.
-    let (job, mark) = (held.job, held.mark.clone());
+    let (job, mark, alone) = (held.job, held.mark.clone(), held.alone.clone());
     let mut end = tokio::spawn(async move {
         let status = agent.wait().await;
         // Who can't be ended here is named when the holder tries once more.
-        let _ = system::end_family(Some(job), &mark);
+        alone.store(system::end_family(Some(job), &mark).is_ok(), Ordering::Relaxed);
         status
     });
 
