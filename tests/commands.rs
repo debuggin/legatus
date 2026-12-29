@@ -124,6 +124,18 @@ fn an_agent_goes_on_where_and_with_what_it_began() {
     }
 }
 
+/// Agents that come from npm are scripts in the path.
+#[test]
+fn an_agent_is_found_as_a_shell_finds_it() {
+    let place = Place::new("found");
+    std::fs::write(place.folder.join("found-agent.cmd"), format!("@\"{}\" %*\r\n", agent())).expect("a script");
+    let path = format!("PATH={};{}", place.folder.display(), std::env::var("PATH").expect("a path"));
+    for name in ["found-agent", "found-agent.cmd"] {
+        succeeds(&place.run(&["start", "one", "--env", &path, "hello", "--", name]));
+        assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard hello");
+    }
+}
+
 #[test]
 fn what_an_agent_tells_again_is_not_its_answer() {
     let place = Place::new("loads");
