@@ -23,7 +23,7 @@ use std::time::SystemTime;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock, ContentChunk, InitializeRequest,
-    InitializeResponse, LoadSessionRequest, LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption,
+    InitializeResponse, LoadSessionRequest, LoadSessionResponse, MessageId, NewSessionRequest, NewSessionResponse, PermissionOption,
     PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest,
     ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionValue,
     SessionConfigSelectOption, SessionId, SessionNotification, SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
@@ -262,18 +262,14 @@ fn prompt(
     if let Some((earlier, _)) = steered {
         earlier.respond(PromptResponse::new(StopReason::EndTurn))?;
     }
-    if let Some(count) = words.strip_prefix("flood ").and_then(|count| count.parse().ok()) {
-        let (client, session) = (client.clone(), session.clone());
-        return client.clone().spawn(async move {
-            for number in 0..count {
-                say(&client, &session, if number % 100 == 0 { "\n" } else { "word " })?;
-                // Now and then the lines have to go out, or they would all pile up here.
-                if number % 100 == 0 {
-                    tokio::task::yield_now().await;
-                }
-            }
-            end(&session, responder, StopReason::EndTurn)
-        });
+    if let Some(count) = words.strip_prefix("flood ").and_then(|count| count.parse::<u64>().ok()) {
+        // Straight to the output, which makes it wait for the reader. A thousand pieces make one message.
+        for number in 0..count {
+            let piece = ContentChunk::new(ContentBlock::from("word ")).message_id(MessageId::new((number / 1000).to_string()));
+            let update = SessionNotification::new(session.clone(), SessionUpdate::AgentMessageChunk(piece));
+            println!("{}", serde_json::json!({"jsonrpc": "2.0", "method": "session/update", "params": update}));
+        }
+        return end(session, responder, StopReason::EndTurn);
     }
     match words {
         "work" | "hang" | "leave" | "nest" => {
