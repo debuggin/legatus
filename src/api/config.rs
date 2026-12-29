@@ -32,6 +32,7 @@ struct Key {
 }
 
 pub(super) struct Provider {
+    pub home: PathBuf,
     pub url: String,
     pub key: String,
     pub model: Option<String>,
@@ -103,7 +104,7 @@ impl Provider {
         } else {
             None
         };
-        Ok(Self { url: url.trim_end_matches('/').to_owned(), key, scan, model: over("MODEL")?.or(settings.model) })
+        Ok(Self { home, url: url.trim_end_matches('/').to_owned(), key, scan, model: over("MODEL")?.or(settings.model) })
     }
 
     pub fn redact(&self, text: &str) -> String {

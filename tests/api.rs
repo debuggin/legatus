@@ -203,6 +203,42 @@ private_words = "terms"
     fn log(&self, task: &str) -> String {
         fs::read_to_string(self.place.file(task, "log")).unwrap()
     }
+
+    fn cache(&self) -> std::path::PathBuf {
+        fs::read_dir(self.place.folder.join("home"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "models"))
+            .expect("saved model list")
+    }
+}
+
+#[test]
+fn tasks_share_one_discovery_even_during_a_cold_start() {
+    let api = Api::new("cold");
+    let tasks = ["one", "two", "three", "four"];
+    for task in tasks {
+        api.start(task, "hi");
+    }
+    api.models(json!([{"id":"spring","ignored":TOKEN}]));
+    for _ in tasks {
+        assert_eq!(api.chat(answer("stop", "ok"))["model"], "spring");
+    }
+    for task in tasks {
+        succeeds(&api.place.run(&["wait", task]));
+    }
+    api.start("later", "hi");
+    assert_eq!(api.chat(answer("stop", "ok"))["model"], "spring");
+    succeeds(&api.place.run(&["wait", "later"]));
+    assert!(!fs::read_to_string(api.cache()).unwrap().contains(TOKEN));
+    succeeds(&api.command(&["start", "fresh", "hi", "--with", "sample", "--model", "summer"]).output().unwrap());
+    api.models(json!([{"id":"spring"},{"id":"summer"}]));
+    assert_eq!(api.chat(answer("stop", "ok"))["model"], "summer");
+    succeeds(&api.place.run(&["wait", "fresh"]));
+    succeeds(&api.command(&["start", "missing", "hi", "--with", "sample", "--model", "fall"]).output().unwrap());
+    api.models(json!([{"id":"summer"}]));
+    assert!(fails(&api.place.run(&["wait", "missing"])).contains("summer"));
+    assert!(api.server.try_recv().unwrap().is_none());
 }
 
 #[test]
@@ -220,6 +256,8 @@ fn conversation_uses_live_limits_and_counts_and_keeps_no_key() {
     assert_eq!(first["messages"][0]["content"], "read\n\none\n\ntwo");
     let words = succeeds(&api.place.run(&["wait", "a"]));
     assert!(words.starts_with("ready") && !words.contains(TOKEN));
+    let old = std::time::SystemTime::now() - Duration::from_secs(5 * 60);
+    fs::File::options().write(true).open(api.cache()).unwrap().set_modified(old).unwrap();
     succeeds(&api.command(&["say", "a", "again"]).output().unwrap());
     api.models(json!([{"id":"new","max_output_tokens":50000}]));
     let next = api.chat(answer("stop", "done"));
@@ -229,6 +267,7 @@ fn conversation_uses_live_limits_and_counts_and_keeps_no_key() {
     assert_eq!(succeeds(&api.place.run(&["wait", "a"])), "done");
     assert_eq!(api.log("a").matches("\"completion_tokens\":5").count(), 2);
     assert!(api.log("a").contains("34567"));
+    fs::write(api.cache(), "{broken").unwrap();
     api.start("b", "new");
     api.models(json!([{"id":"another","context_length":6000}]));
     let body = api.chat(answer("stop", "ok"));
@@ -236,7 +275,7 @@ fn conversation_uses_live_limits_and_counts_and_keeps_no_key() {
     assert!(body.get("max_tokens").is_none());
     succeeds(&api.place.run(&["wait", "b"]));
     api.start("c", "error");
-    reply(api.receive("/v1/models"), 403, json!({"error":{"message":format!("denied {TOKEN}")}}), None);
+    reply(api.receive("/v1/chat/completions"), 403, json!({"error":{"message":format!("denied {TOKEN}")}}), None);
     let error = fails(&api.place.run(&["wait", "c"]));
     assert!(error.contains("denied") && !error.contains(TOKEN));
     for entry in fs::read_dir(api.place.folder.join("home")).unwrap() {
@@ -270,7 +309,9 @@ fn overrides_and_strict_settings() {
             cmd.args(["--model", "b"]);
         }
         succeeds(&cmd.output().unwrap());
-        api.models(json!([{"id":"a"},{"id":"b"}]));
+        if model == "a" {
+            api.models(json!([{"id":"a"},{"id":"b"}]));
+        }
         assert_eq!(api.chat(answer("stop", "ok"))["model"], model);
         succeeds(&api.place.run(&["wait", model]));
     }
@@ -293,7 +334,6 @@ fn waits_on_rate_refusals_while_another_request_finishes() {
     reply(refused, 429, json!({"error":"later"}), None);
     assert!(progress.next().unwrap().unwrap().contains("later"));
     api.start("fast", "hi");
-    api.models(json!([{"id":"b"}]));
     api.chat(answer("stop", "ok"));
     succeeds(&api.place.run(&["wait", "fast"]));
     let second = api.receive("/v1/chat/completions");
@@ -310,11 +350,10 @@ fn a_queued_followup_uses_the_preceding_answer_and_its_own_files() {
     let api = Api::new("queued");
     api.start("a", "question");
     let model = json!([{"id":"one","context_window":60000,"max_completion_tokens":12345}]);
-    api.models(model.clone());
+    api.models(model);
     fs::write(api.place.folder.join("lines"), "extra").unwrap();
     succeeds(&api.command(&["say", "a", "next", "--files", "lines"]).output().unwrap());
     let first = api.chat(answer("stop", "answer"));
-    api.models(model);
     let second = api.chat(answer("stop", "last"));
     assert_eq!(succeeds(&api.place.run(&["wait", "a"])), "last");
     assert_eq!(second["messages"][1]["content"], "answer");
@@ -352,7 +391,9 @@ fn incomplete_answers_still_print() {
             cmd.args(["--ends-with", "END"]);
         }
         succeeds(&cmd.output().unwrap());
-        api.models(json!([{"id":"a"}]));
+        if task == "a" {
+            api.models(json!([{"id":"a"}]));
+        }
         api.chat(answer(reason, words));
         let output = api.place.run(&["wait", task]);
         assert!(fails(&output).contains("incomplete"));
@@ -402,7 +443,6 @@ fn scan_before_even_the_model_list_and_only_when_enabled() {
     assert!(api.server.try_recv().unwrap().is_none());
     api.configure(&api.url(), false);
     api.start("off", "reader@example.org");
-    api.models(json!([{"id":"a"}]));
     api.chat(answer("stop", "ok"));
     succeeds(&api.place.run(&["wait", "off"]));
 }

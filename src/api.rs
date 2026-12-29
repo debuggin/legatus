@@ -1,5 +1,6 @@
 //! An API conversation belongs to the local task. Each request carries the earlier turns.
 mod config;
+mod models;
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -235,27 +236,17 @@ impl Api {
             scan::check(path, &text).await?;
         }
 
-        let list = self.send(self.client.get(format!("{}/models", self.provider.url))).await?.json::<Value>().await.map_err(network)?;
-        let models = list["data"].as_array().ok_or("no model list in the server's reply")?;
-        let model = match &chat.model {
-            Some(name) => models.iter().find(|m| m["id"] == *name),
-            None if models.len() == 1 => models.first(),
-            None => None,
-        }
-        .ok_or_else(|| {
-            let names = models.iter().filter_map(|m| m["id"].as_str()).collect::<Vec<_>>().join(", ");
-            format!("choose a model with --model from: {names}")
-        })?;
-        let id = model["id"].as_str().ok_or("model without an id")?;
+        let model = self.model(chat.model.as_deref()).await?;
+        let id = model.id.as_str();
         if id.contains(&self.provider.key) {
             return Err("invalid model id".into());
         }
         chat.model = Some(id.into());
         let mut body = json!({"model":id,"messages":messages,"stream":true,"stream_options":{"include_usage":true}});
-        let context = model["context_length"].as_u64().or_else(|| model["context_window"].as_u64());
-        let maximum = model["max_output_tokens"].as_u64().or_else(|| model["max_completion_tokens"].as_u64());
+        let context = model.context_length.or(model.context_window);
+        let maximum = model.max_output_tokens.or(model.max_completion_tokens);
         if let Some(max) = maximum {
-            let field = if model["max_output_tokens"].is_u64() { "max_tokens" } else { "max_completion_tokens" };
+            let field = if model.max_output_tokens.is_some() { "max_tokens" } else { "max_completion_tokens" };
             body[field] = max.into();
         }
         self.log(json!({"model":id,"context_length":context,"max_tokens":maximum,"prompt":messages.last()}))?;

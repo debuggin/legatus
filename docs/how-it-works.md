@@ -30,7 +30,8 @@ The holder ends with the turn. Nothing stays in memory until you have something 
 
 An API task uses the same pipe and record. Its holder makes the HTTP requests itself. There is no local agent to
 supervise and no remote session to reopen. Before each turn, the holder checks the whole outgoing conversation if
-scanning is enabled. Then it reads `GET models` and sends the messages to `POST chat/completions`. It records
+scanning is enabled. Tasks sharing a base URL reuse the `GET models` list in the configuration folder for five minutes,
+refreshing it sooner if damaged or missing the requested model. The holder sends the messages to `POST chat/completions` and records
 `context_length` (also called `context_window`) and asks for the advertised `max_output_tokens` as `max_tokens`.
 If the service advertises `max_completion_tokens` instead, the request uses that name. Without an advertised
 output length it leaves the field out. Only the service knows how its tokenizer counts the input.
