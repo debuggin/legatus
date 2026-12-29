@@ -1,0 +1,55 @@
+# How it works
+
+An agent that speaks ACP does so over its standard input and output, and somebody has to hold those open for as long as it
+works. Your shell can't, because you want it back. So Legatus leaves two small processes behind for each agent, and the commands
+are only visitors.
+
+```mermaid
+flowchart LR
+    you["start, say, wait, stop"] -- named pipe --> holder
+    holder -- ACP --> agent
+    agent --> scripts["whatever it starts"]
+    guard -. watches .-> holder
+```
+
+## The holder
+
+The holder starts the agent, speaks ACP with it and writes the log. The commands join it on a named pipe that only your user on
+this machine can open. The name of the pipe comes from the task and its folder, and Windows gives a name out once, so there is
+never more than one holder for a task, however many shells try at the same time.
+
+Words that you say while the agent works are a prompt of their own, and each prompt gets its own answer. The turn is over with
+the last of them. Then the holder writes down the last words, closes the conversation, closes the agent's input and waits until
+the agent has ended by itself. That last step matters. Antigravity, for one, answers that a turn is cancelled and the
+conversation closed a little before it has written that down, and nothing in ACP says when it has. If you end it right after
+its answer, it still believes that it's working.
+
+The holder ends with the turn. Nothing stays in memory until you have something to say again.
+
+## The end of everything the agent started
+
+The holder puts itself in a Windows job before it starts the agent, and holds the only handle to it. Whatever the agent starts
+belongs to that job, and when the holder ends, for whatever reason, Windows ends the rest.
+
+Programs from the Microsoft Store are the exception, the Store's PowerShell among them. Windows moves them to a job of their
+own, and what they start is in no job at all. The one thing that goes from every process to the next is the environment. So the
+agent gets a variable, `LEGATUS_AGENTS`, that names the holder, and whoever has it belongs to the agent, even if the process in
+between has long ended.
+
+## The guard
+
+A holder that is killed can't tidy up any more. That is the guard's work. All it does is wait for the end of the holder. If the
+holder didn't get to finish, the guard ends whatever carries the mark, and then has the open turn closed: a new holder takes up
+the conversation, cancels the turn, says nothing else, and ends.
+
+If the guard is gone as well, because the power went, the turn stays open until the next visitor. Every command that finds an
+open turn without a holder closes it first, or sees it closed by whoever was quicker. And every guard, when it begins, looks
+through the folder for turns that others have left open.
+
+## What is written, and what isn't
+
+The record of a task is written beside the old one, brought to the disk and then renamed, so there is always a whole one, even
+after a power cut. The log only ever grows at its end. If it can't be written, the agent's work is worth more than the log of
+it, and goes on.
+
+Of the environment, only the variables that you name with `--env` are written down. Anything else could be a key.
