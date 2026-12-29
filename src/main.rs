@@ -17,8 +17,9 @@ use system_windows as system;
 type Result<T> = std::result::Result<T, String>;
 
 const HELP: &str = "\
-legatus start TASK [--session ID] WORDS -- AGENT [ARGUMENTS]
-    starts the agent in this folder and gives it its first words, with --session in a conversation it had before
+legatus start TASK [--session ID] [--set OPTION=VALUE]... WORDS -- AGENT [ARGUMENTS]
+    starts the agent in this folder and gives it its first words, with --session in a conversation it had before, and with --set after
+    setting an option that it offers over ACP, such as model
 legatus say TASK WORDS
     says something to it, also while it works; one that has ended is taken up again in its conversation
 legatus wait TASK
@@ -39,12 +40,23 @@ fn main() -> ExitCode {
             Ok(())
         }
         ["start", task, ref rest @ ..] => {
-            let (session, rest) = match rest {
-                ["--session", session, rest @ ..] => (Some(*session), rest),
-                _ => (None, rest),
-            };
+            let (mut rest, mut session, mut options) = (rest, None, Vec::new());
+            loop {
+                rest = match rest {
+                    ["--session", id, more @ ..] => {
+                        session = Some(*id);
+                        more
+                    }
+                    ["--set", option, more @ ..] => {
+                        let Some((id, value)) = option.split_once('=') else { return misused() };
+                        options.push((id.to_owned(), value.to_owned()));
+                        more
+                    }
+                    _ => break,
+                }
+            }
             match rest.iter().position(|word| *word == "--").map(|at| (&rest[..at], &rest[at + 1..])) {
-                Some((words @ [_, ..], agent @ [_, ..])) => start(task, session, &words.join(" "), agent),
+                Some((words @ [_, ..], agent @ [_, ..])) => start(task, session, options, &words.join(" "), agent),
                 _ => return misused(),
             }
         }
@@ -118,7 +130,7 @@ fn launch(place: &Place, order: &Order) -> Result<(String, OwnedHandle)> {
     Ok((session, started.process))
 }
 
-fn start(task: &str, session: Option<&str>, words: &str, agent: &[&str]) -> Result<()> {
+fn start(task: &str, session: Option<&str>, options: Vec<(String, String)>, words: &str, agent: &[&str]) -> Result<()> {
     let place = Place::of(task)?;
     if Holder::join(&place)?.is_some() {
         return Err(format!("{task}: its agent runs already; say gives it words"));
@@ -136,6 +148,7 @@ fn start(task: &str, session: Option<&str>, words: &str, agent: &[&str]) -> Resu
         agent: agent.iter().map(|part| (*part).to_owned()).collect(),
         folder: env::current_dir().map_err(|why| why.to_string())?,
         session: session.map(Into::into),
+        options,
         words: Some(words.into()),
     };
     let (session, _) = launch(&place, &order)?;
@@ -146,8 +159,14 @@ fn start(task: &str, session: Option<&str>, words: &str, agent: &[&str]) -> Resu
 /// Takes up the conversation again, with the words or, without any, to end its open turn.
 fn again(place: &Place, task: &str, words: Option<&str>) -> Result<(String, OwnedHandle)> {
     let kept = known(place, task)?;
-    let order =
-        Order { task: task.into(), agent: kept.agent, folder: kept.folder, session: Some(kept.session), words: words.map(Into::into) };
+    let order = Order {
+        task: task.into(),
+        agent: kept.agent,
+        folder: kept.folder,
+        session: Some(kept.session),
+        options: kept.options,
+        words: words.map(Into::into),
+    };
     launch(place, &order)
 }
 

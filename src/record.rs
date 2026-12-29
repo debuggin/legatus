@@ -15,6 +15,8 @@ pub struct Record {
     pub folder: PathBuf,
     /// The agent's own name for the conversation.
     pub session: String,
+    /// The options it was started with; it gets them again when it is taken up again.
+    pub options: Vec<(String, String)>,
     /// The process number of the holder.
     pub holder: u32,
     /// The agent has not said that its turn is over: it works, or it went away in the middle.

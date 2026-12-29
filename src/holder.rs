@@ -13,7 +13,8 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, CloseSessionRequest, ContentBlock, ContentChunk, Implementation, InitializeRequest, LoadSessionRequest, MessageId,
     NewSessionRequest, PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionNotification, SessionUpdate,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionValue, SessionConfigValueId, SessionId, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
 };
 use agent_client_protocol::{Agent, Client, Error, Lines, on_receive_notification, on_receive_request};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,8 @@ pub struct Order {
     pub folder: PathBuf,
     /// The conversation to take up again.
     pub session: Option<String>,
+    /// Options of the conversation, such as the model, each with the value it is to have.
+    pub options: Vec<(String, String)>,
     /// Without words the conversation is taken up only to end the turn that is still open in it.
     pub words: Option<String>,
 }
@@ -212,24 +215,31 @@ async fn converse(
 ) -> std::result::Result<(), Error> {
     let own = Implementation::new("legatus", env!("CARGO_PKG_VERSION"));
     let able = agent.send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(own)).block_task().await?.agent_capabilities;
-    let session = match &order.session {
-        None => agent.send_request(NewSessionRequest::new(&order.folder)).block_task().await?.session_id,
+    let (session, offered) = match &order.session {
+        None => {
+            let made = agent.send_request(NewSessionRequest::new(&order.folder)).block_task().await?;
+            (made.session_id, made.config_options)
+        }
         Some(session) => {
             let id = SessionId::new(session.as_str());
-            if able.session_capabilities.resume.is_some() {
-                agent.send_request(ResumeSessionRequest::new(id.clone(), &order.folder)).block_task().await?;
+            let offered = if able.session_capabilities.resume.is_some() {
+                agent.send_request(ResumeSessionRequest::new(id.clone(), &order.folder)).block_task().await?.config_options
             } else if able.load_session {
-                agent.send_request(LoadSessionRequest::new(id.clone(), &order.folder)).block_task().await?;
+                agent.send_request(LoadSessionRequest::new(id.clone(), &order.folder)).block_task().await?.config_options
             } else {
                 return Err(Error::method_not_found().data("this agent cannot take up a conversation again"));
-            }
-            id
+            };
+            (id, offered)
         }
     };
+    if order.words.is_some() {
+        set_options(agent, &session, offered.unwrap_or_default(), &order.options).await?;
+    }
     let record = record.insert(Record {
         agent: order.agent.clone(),
         folder: order.folder.clone(),
         session: session.to_string(),
+        options: order.options.clone(),
         holder: std::process::id(),
         open: true,
         ended: String::new(),
@@ -291,6 +301,40 @@ async fn converse(
         && let Err(why) = agent.send_request(CloseSessionRequest::new(session)).block_task().await
     {
         record.notes.push(format!("it did not close the conversation: {why}"));
+    }
+    Ok(())
+}
+
+/// Sets the options and looks at what the agent says they are then: it may refuse a value, or change one option with another.
+async fn set_options(
+    agent: &ConnectionTo<Agent>,
+    session: &SessionId,
+    mut offered: Vec<SessionConfigOption>,
+    wanted: &[(String, String)],
+) -> std::result::Result<(), Error> {
+    let now = |offered: &[SessionConfigOption], id: &str| {
+        offered.iter().find(|option| option.id.to_string() == id).map(|option| match &option.kind {
+            SessionConfigKind::Select(select) => select.current_value.to_string(),
+            SessionConfigKind::Boolean(switch) => switch.current_value.to_string(),
+            _ => "of a kind that legatus does not know".into(),
+        })
+    };
+    for (id, value) in wanted {
+        let switch = offered.iter().any(|option| option.id.to_string() == *id && matches!(option.kind, SessionConfigKind::Boolean(_)));
+        let value = match value.parse() {
+            Ok(on) if switch => SessionConfigOptionValue::boolean(on),
+            _ => SessionConfigOptionValue::value_id(SessionConfigValueId::new(value.as_str())),
+        };
+        let request = SetSessionConfigOptionRequest::new(session.clone(), SessionConfigId::new(id.as_str()), value);
+        let refused = |why: Error| Error::invalid_params().data(format!("the agent did not take the option {id}: {why}"));
+        offered = agent.send_request(request).block_task().await.map_err(refused)?.config_options;
+    }
+    for (id, value) in wanted {
+        let is = now(&offered, id);
+        if is.as_ref() != Some(value) {
+            let is = is.unwrap_or_else(|| "not there".into());
+            return Err(Error::invalid_params().data(format!("the option {id} was set to {value} and is {is}")));
+        }
     }
     Ok(())
 }

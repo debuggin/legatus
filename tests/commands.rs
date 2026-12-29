@@ -192,6 +192,19 @@ fn agents_side_by_side_do_not_meet() {
 }
 
 #[test]
+fn options_are_set_and_stay_set() {
+    let place = Place::new("options");
+    succeeds(&place.run(&["start", "one", "--set", "model=large", "--set", "fast=true", "options", "--", &agent()]));
+    assert_eq!(succeeds(&place.run(&["wait", "one"])), "large true");
+    succeeds(&place.run(&["say", "one", "options"]));
+    assert_eq!(succeeds(&place.run(&["wait", "one"])), "large true", "in a new process of the agent");
+
+    let start = |options: [&str; 4]| fails(&place.run(&[&["start", "two"], &options[..], &["options", "--", &agent()]].concat()));
+    assert!(start(["--set", "model=huge", "--set", "fast=true"]).contains("did not take the option model"));
+    assert!(start(["--set", "fast=true", "--set", "model=large"]).contains("fast was set to true and is false"));
+}
+
+#[test]
 fn a_question_for_permission_is_answered_with_no() {
     let place = Place::new("ask");
     place.start("one", "ask");

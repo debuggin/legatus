@@ -2,7 +2,8 @@
 //! real one does in its own store.
 //!
 //! `work` starts a script with a child and keeps the turn open until it is told `enough`; `hang` keeps it open whatever comes; `die` ends the agent;
-//! `fail` answers with an error; `ask` asks for permission; `recall` tells all that was said to it before; anything else is said back.
+//! `fail` answers with an error; `ask` asks for permission; `recall` tells all that was said to it before; `options` tells how they are set;
+//! anything else is said back.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -15,7 +16,8 @@ use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock, ContentChunk, InitializeRequest,
     InitializeResponse, NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse,
     RequestPermissionOutcome, RequestPermissionRequest, ResumeSessionRequest, ResumeSessionResponse, SessionCapabilities,
-    SessionCloseCapabilities, SessionId, SessionNotification, SessionResumeCapabilities, SessionUpdate, StopReason, ToolCallUpdate,
+    SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionValue, SessionConfigSelectOption, SessionId, SessionNotification,
+    SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, ToolCallUpdate,
     ToolCallUpdateFields,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
@@ -71,9 +73,28 @@ fn end(session: &SessionId, turn: Responder<PromptResponse>, why: StopReason) ->
     turn.respond(PromptResponse::new(why))
 }
 
+/// A model and a switch. Another model turns the switch off, as real agents change one option with another.
+#[derive(Clone)]
+struct Options {
+    model: String,
+    fast: bool,
+}
+
+impl Options {
+    fn all(&self) -> Vec<SessionConfigOption> {
+        let models = ["small", "large"].map(|model| SessionConfigSelectOption::new(model, model)).to_vec();
+        vec![
+            SessionConfigOption::select("model", "Model", self.model.clone(), models),
+            SessionConfigOption::boolean("fast", "Fast", self.fast),
+        ]
+    }
+}
+
 async fn speak(bare: bool) -> Result<()> {
     let turn: Turn = Arc::default();
     let (prompted, cancelled) = (turn.clone(), turn);
+    let options = Arc::new(Mutex::new(Options { model: "small".into(), fast: false }));
+    let (made, resumed, set, told) = (options.clone(), options.clone(), options.clone(), options);
     Agent
         .v1()
         .on_receive_request(
@@ -89,17 +110,17 @@ async fn speak(bare: bool) -> Result<()> {
             on_receive_request!(),
         )
         .on_receive_request(
-            async |_: NewSessionRequest, responder, _| {
+            async move |_: NewSessionRequest, responder, _| {
                 let session = SessionId::new(format!("session-{}", std::process::id()));
                 turn_is(&session, "none")?;
-                responder.respond(NewSessionResponse::new(session))
+                responder.respond(NewSessionResponse::new(session).config_options(made.lock().expect("no panic").all()))
             },
             on_receive_request!(),
         )
         .on_receive_request(
-            async |asked: ResumeSessionRequest, responder, _| {
+            async move |asked: ResumeSessionRequest, responder, _| {
                 if file(&asked.session_id, "turn").exists() {
-                    responder.respond(ResumeSessionResponse::new())
+                    responder.respond(ResumeSessionResponse::new().config_options(resumed.lock().expect("no panic").all()))
                 } else {
                     responder.respond_with_error(Error::invalid_params().data(format!("no session {}", asked.session_id)))
                 }
@@ -107,7 +128,24 @@ async fn speak(bare: bool) -> Result<()> {
             on_receive_request!(),
         )
         .on_receive_request(
-            async move |asked: PromptRequest, responder, client| prompt(&asked, responder, &client, &prompted),
+            async move |asked: SetSessionConfigOptionRequest, responder, _| {
+                let mut options = set.lock().expect("no panic");
+                match (asked.config_id.to_string().as_str(), &asked.value) {
+                    ("model", SessionConfigOptionValue::ValueId { value }) if ["small", "large"].contains(&value.to_string().as_str()) => {
+                        *options = Options { model: value.to_string(), fast: false };
+                    }
+                    ("fast", SessionConfigOptionValue::Boolean { value }) => options.fast = *value,
+                    _ => return responder.respond_with_error(Error::invalid_params()),
+                }
+                responder.respond(SetSessionConfigOptionResponse::new(options.all()))
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |asked: PromptRequest, responder, client| {
+                let options = told.lock().expect("no panic").clone();
+                prompt(&asked, responder, &client, &prompted, &options)
+            },
             on_receive_request!(),
         )
         .on_receive_notification(
@@ -133,7 +171,13 @@ async fn speak(bare: bool) -> Result<()> {
         .await
 }
 
-fn prompt(asked: &PromptRequest, responder: Responder<PromptResponse>, client: &ConnectionTo<Client>, turn: &Turn) -> Result<()> {
+fn prompt(
+    asked: &PromptRequest,
+    responder: Responder<PromptResponse>,
+    client: &ConnectionTo<Client>,
+    turn: &Turn,
+    options: &Options,
+) -> Result<()> {
     let session = &asked.session_id;
     let words = match &asked.prompt[..] {
         [ContentBlock::Text(text)] => text.text.as_str(),
@@ -172,6 +216,10 @@ fn prompt(asked: &PromptRequest, responder: Responder<PromptResponse>, client: &
                 say(&client, &session, &format!("it said {answer}"))?;
                 end(&session, responder, StopReason::EndTurn)
             })
+        }
+        "options" => {
+            say(client, session, &format!("{} {}", options.model, options.fast))?;
+            end(session, responder, StopReason::EndTurn)
         }
         "recall" => {
             let before = fs::read_to_string(file(session, "said")).map_err(Error::into_internal_error)?;

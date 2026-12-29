@@ -5,7 +5,7 @@ Legatus is an envoy between you and a coding agent. It starts an agent that spea
 ```
 cargo build --release
 
-legatus start build-fix "Find out why the build fails and repair it." -- agy --settings worker.json acp
+legatus start build-fix --set mode=accept-edits "Find out why the build fails and repair it." -- agy acp
 legatus say build-fix "The compiler was updated yesterday, look there first."
 legatus wait build-fix
 legatus stop build-fix
@@ -13,7 +13,7 @@ legatus stop build-fix
 
 `build-fix` is a name you choose; the other commands find the agent by it. What stands behind `--` is the command that starts the agent, with whatever settings it takes. The agent works in the folder in which you call `start`.
 
-- **start** comes back as soon as the agent has its first words. With `--session ID` before the words it goes on with a conversation the agent had earlier.
+- **start** comes back as soon as the agent has its first words. With `--session ID` before the words it goes on with a conversation the agent had earlier. With `--set OPTION=VALUE`, as often as you need it, it first sets an option that the agent offers over ACP, such as its model, and looks at what the agent says afterwards: if that isn't what you asked for, nothing is started. The agent gets the same options whenever it is taken up again. What an agent offers stands in the log, in its answer to `session/new`.
 - **say** reaches the agent while it works. When it has ended, it is started again in the same conversation and folder, with these words and the environment of the shell you say them in.
 - **wait** ends with the agent's turn and prints the last thing it said. Any number of shells may wait. It succeeds when the agent says that it finished, and otherwise names the reason.
 - **stop** cancels the turn, waits until the agent has said that it is over, and then ends everything the agent started. An agent that no longer answers is ended with `stop build-fix --now`.
