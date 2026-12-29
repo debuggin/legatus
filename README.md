@@ -26,7 +26,9 @@ Nobody sits in front of an agent started like this, so what it may do is decided
 
 An agent that speaks ACP does so over its standard input and output, and somebody has to hold those open. That is the holder, a second legatus that `start` leaves behind, one for each agent. The commands join it on a named pipe that only your user on this machine can open.
 
-The holder puts itself in a Windows job before it starts the agent, and holds the only handle to it. So whatever the agent starts belongs to the job, and when the holder ends, for whatever reason, Windows ends the rest. The holder lives for one turn: when the agent says that it is done, the last words are written down, the conversation is closed, and nothing stays in memory until you have something to say again.
+The holder puts itself in a Windows job before it starts the agent, and holds the only handle to it. So whatever the agent starts belongs to the job, and when the holder ends, for whatever reason, Windows ends the rest. The holder lives for one turn: when the agent says that it is done, the last words are written down, the conversation is closed, the agent gets the time it needs to end by itself, and nothing stays in memory until you have something to say again.
+
+Programs from the Microsoft Store leave any job when they start, the Store's PowerShell among them. The holder finds what they started by asking who started whom, before it tells the agent to end. Only when the holder itself is killed is there nobody left to ask, and such a program runs on.
 
 It outlives the shell that called `start`, unless that shell runs in a job that lets nothing go; `start` tells you when that is so.
 

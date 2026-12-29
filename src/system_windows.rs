@@ -1,5 +1,6 @@
 //! What only Windows has: a job that holds processes together, a pipe that is open to one user, and a process that takes along nothing it is not given.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -11,13 +12,17 @@ use std::ptr::{null, null_mut};
 
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_MORE_DATA, ERROR_PIPE_BUSY, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation, WAIT_FAILED,
+    ERROR_ACCESS_DENIED, ERROR_MORE_DATA, ERROR_PIPE_BUSY, FILETIME, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree,
+    SetHandleInformation, WAIT_FAILED,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
@@ -25,9 +30,9 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, NMPWAIT_WAIT_FOREVER, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, INFINITE, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    GetCurrentProcess, GetProcessTimes, INFINITE, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 fn sure(done: i32) -> io::Result<()> {
@@ -44,6 +49,10 @@ pub struct Job(OwnedHandle);
 impl Job {
     /// Puts this process into a new job. What it starts from then on is in the job too and cannot leave it by asking.
     pub fn enter() -> io::Result<Job> {
+        Job::around(unsafe { GetCurrentProcess() })
+    }
+
+    fn around(process: HANDLE) -> io::Result<Job> {
         let handle = unsafe { CreateJobObjectW(null(), null()) };
         sure(i32::from(!handle.is_null()))?;
         let job = Job(unsafe { OwnedHandle::from_raw_handle(handle) });
@@ -51,26 +60,8 @@ impl Job {
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         let size = size_of_val(&limits) as u32;
         sure(unsafe { SetInformationJobObject(handle, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size) })?;
-        sure(unsafe { AssignProcessToJobObject(handle, GetCurrentProcess()) })?;
+        sure(unsafe { AssignProcessToJobObject(handle, process) })?;
         Ok(job)
-    }
-
-    /// Ends every other process of the job. Back when they are gone.
-    pub fn end_others(&self) -> io::Result<()> {
-        loop {
-            let others: Vec<u32> = self.processes()?.into_iter().filter(|id| *id != std::process::id()).collect();
-            if others.is_empty() {
-                return Ok(());
-            }
-            // One that ended by itself in the meantime cannot be opened, and the next list is without it.
-            let open: Vec<OwnedHandle> = others.into_iter().filter_map(|id| process(id, PROCESS_TERMINATE).ok()).collect();
-            for one in &open {
-                unsafe { TerminateProcess(one.as_raw_handle(), 1) };
-            }
-            for one in &open {
-                wait_until_gone(one)?;
-            }
-        }
     }
 
     fn processes(&self) -> io::Result<Vec<u32>> {
@@ -91,8 +82,95 @@ impl Job {
     }
 }
 
-fn process(id: u32, more: u32) -> io::Result<OwnedHandle> {
-    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | more, 0, id) };
+/// All that the agent started: what is in its job, and what those started that left it. A program from the Microsoft Store leaves any job, and
+/// whom it started then only its own number tells, as long as it lives. Whoever is in here is held open, so that its number stays its own.
+pub struct Family<'job> {
+    job: &'job Job,
+    members: HashMap<u32, Member>,
+}
+
+struct Member {
+    process: OwnedHandle,
+    born: u64,
+}
+
+impl Family<'_> {
+    pub fn of(job: &Job) -> Family<'_> {
+        Family { job, members: HashMap::new() }
+    }
+
+    /// Takes in whoever is not in it yet, and gives their numbers.
+    pub fn look(&mut self) -> io::Result<Vec<u32>> {
+        let own = std::process::id();
+        let mut new: Vec<u32> = self.job.processes()?.into_iter().filter(|id| *id != own && self.take_in(*id, 0)).collect();
+        let all = with_parents()?;
+        loop {
+            let before = new.len();
+            for (id, parent) in &all {
+                // A parent is older than its child; if not, its number once was another's.
+                if let Some(born) = self.members.get(parent).map(|parent| parent.born)
+                    && *id != own
+                    && self.take_in(*id, born)
+                {
+                    new.push(*id);
+                }
+            }
+            if new.len() == before {
+                return Ok(new);
+            }
+        }
+    }
+
+    /// False when it is there already, has ended, or was born before.
+    fn take_in(&mut self, id: u32, earliest: u64) -> bool {
+        if self.members.contains_key(&id) {
+            return false;
+        }
+        let Ok(process) = process(id, PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION) else { return false };
+        let Ok(born) = born(&process) else { return false };
+        born >= earliest && self.members.insert(id, Member { process, born }).is_none()
+    }
+
+    /// Ends them all. Back when they are gone, with whatever they started in the meantime.
+    pub fn end(&mut self) -> io::Result<()> {
+        self.look()?;
+        let mut new: Vec<u32> = self.members.keys().copied().collect();
+        while !new.is_empty() {
+            for id in &new {
+                unsafe { TerminateProcess(self.members[id].process.as_raw_handle(), 1) };
+            }
+            for id in &new {
+                wait_until_gone(&self.members[id].process)?;
+            }
+            new = self.look()?;
+        }
+        Ok(())
+    }
+}
+
+/// Every process of the machine with the number of the one that started it.
+fn with_parents() -> io::Result<Vec<(u32, u32)>> {
+    let all = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    sure(i32::from(all != INVALID_HANDLE_VALUE))?;
+    let all = unsafe { OwnedHandle::from_raw_handle(all) };
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut found = Vec::new();
+    let mut more = unsafe { Process32FirstW(all.as_raw_handle(), &raw mut entry) };
+    while more != 0 {
+        found.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        more = unsafe { Process32NextW(all.as_raw_handle(), &raw mut entry) };
+    }
+    Ok(found)
+}
+
+fn born(process: &OwnedHandle) -> io::Result<u64> {
+    let [mut made, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+    sure(unsafe { GetProcessTimes(process.as_raw_handle(), &raw mut made, &raw mut ended, &raw mut kernel, &raw mut user) })?;
+    Ok(u64::from(made.dwHighDateTime) << 32 | u64::from(made.dwLowDateTime))
+}
+
+fn process(id: u32, rights: u32) -> io::Result<OwnedHandle> {
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | rights, 0, id) };
     sure(i32::from(!handle.is_null()))?;
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
@@ -201,4 +279,49 @@ pub fn start_apart(program: &Path, argument: &str, handles: [&dyn AsRawHandle; 3
     });
     unsafe { DeleteProcThreadAttributeList(list) };
     started
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, QueryFullProcessImageNameW};
+
+    use super::*;
+
+    fn program(process: &OwnedHandle) -> String {
+        let (mut name, mut size) = ([0; 1024], 1024);
+        let known = unsafe { QueryFullProcessImageNameW(process.as_raw_handle(), 0, name.as_mut_ptr(), &raw mut size) };
+        if known == 0 { String::new() } else { String::from_utf16_lossy(&name[..size as usize]) }
+    }
+
+    #[test]
+    fn a_family_holds_whom_its_members_started_outside_the_job() {
+        // The child is there before its parent comes into the job, so it stays outside, as what a program from the Microsoft Store starts does.
+        let mut parent = Command::new("cmd");
+        parent.args(["/c", "ping -n 600 127.0.0.1"]).stdout(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+        let mut parent = parent.spawn().expect("cmd runs");
+        let began = Instant::now();
+        let (id, child) = loop {
+            let all = with_parents().expect("the processes");
+            let of_parent = all.iter().filter(|(_, started_by)| *started_by == parent.id());
+            let opened = of_parent.filter_map(|(id, _)| Some((*id, process(*id, PROCESS_QUERY_LIMITED_INFORMATION).ok()?)));
+            if let Some(ping) = opened.into_iter().find(|(_, process)| program(process).to_lowercase().ends_with("ping.exe")) {
+                break ping;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "cmd did not start ping");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let job = Job::around(parent.as_raw_handle()).expect("a job");
+        assert_eq!(job.processes().expect("its processes"), [parent.id()]);
+
+        let mut family = Family::of(&job);
+        assert!(family.look().expect("a look").contains(&id));
+        // The child is still known when its parent is gone.
+        parent.kill().and_then(|()| parent.wait()).expect("it ends");
+        family.end().expect("an end");
+        assert_eq!(unsafe { WaitForSingleObject(child.as_raw_handle(), 0) }, 0, "the child lives on");
+    }
 }

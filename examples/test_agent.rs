@@ -93,6 +93,8 @@ impl Options {
 async fn speak(bare: bool) -> Result<()> {
     let turn: Turn = Arc::default();
     let (prompted, cancelled) = (turn.clone(), turn);
+    let closed = Arc::new(Mutex::new(None));
+    let closing = closed.clone();
     let options = Arc::new(Mutex::new(Options { model: "small".into(), fast: false }));
     let (made, resumed, set, told) = (options.clone(), options.clone(), options.clone(), options);
     Agent
@@ -160,15 +162,19 @@ async fn speak(bare: bool) -> Result<()> {
             on_receive_notification!(),
         )
         .on_receive_request(
-            async |asked: CloseSessionRequest, responder, _| {
-                let was = fs::read_to_string(file(&asked.session_id, "turn")).unwrap_or_default();
-                turn_is(&asked.session_id, &format!("{was}, closed"))?;
+            async move |asked: CloseSessionRequest, responder, _| {
+                *closing.lock().expect("no panic") = Some(asked.session_id);
                 responder.respond(CloseSessionResponse::new())
             },
             on_receive_request!(),
         )
         .connect_to(Standard::new())
-        .await
+        .await?;
+    // Its input is closed. Like a real agent it answers first and writes down afterwards.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let Some(session) = closed.lock().expect("no panic").take() else { return Ok(()) };
+    let was = fs::read_to_string(file(&session, "turn")).unwrap_or_default();
+    turn_is(&session, &format!("{was}, closed"))
 }
 
 fn prompt(

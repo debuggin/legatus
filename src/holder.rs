@@ -1,6 +1,7 @@
 //! The holder: one process for each agent that works. It starts the agent, speaks ACP with it over the agent's standard input and output, and
 //! serves the pipe on which the short commands join. It ends with the agent's turn, and takes along all that the agent started.
 
+use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -99,18 +100,26 @@ impl Starter {
     }
 }
 
+/// What one holder has in hand.
+struct Held<'job> {
+    order: Order,
+    place: Place,
+    family: RefCell<system::Family<'job>>,
+}
+
 async fn run(order: Order, job: &system::Job, starter: &mut Starter) -> Result<()> {
     let place = Place::of(&order.task)?;
     let pipe = system::serve_pipe(&place.pipe(), true).map_err(|why| format!("{}: its agent runs already, or {why}", order.task))?;
     let (tell, events) = mpsc::unbounded_channel();
     let (end, ended) = oneshot::channel();
     tokio::spawn(serve(place.pipe(), pipe, tell.clone(), end));
+    let held = Held { order, place, family: RefCell::new(system::Family::of(job)) };
     let done = tokio::select! {
-        done = work(&order, &place, tell, events, starter) => done,
+        done = work(&held, tell, events, starter) => done,
         // The record says that the turn is open, as it is.
         _ = ended => Ok(()),
     };
-    job.end_others().map_err(|why| format!("something the agent started may still run: {why}"))?;
+    held.family.into_inner().end().map_err(|why| format!("something the agent started may still run: {why}"))?;
     done
 }
 
@@ -157,7 +166,8 @@ async fn answer(pipe: NamedPipeServer, tell: Events, end: Arc<Mutex<Option<onesh
 }
 
 /// Starts the agent, has the conversation, and writes down how it ended.
-async fn work(order: &Order, place: &Place, tell: Events, events: mpsc::UnboundedReceiver<Event>, starter: &mut Starter) -> Result<()> {
+async fn work(held: &Held<'_>, tell: Events, events: mpsc::UnboundedReceiver<Event>, starter: &mut Starter) -> Result<()> {
+    let Held { order, place, .. } = held;
     let mut command = Command::new(&order.agent[0]);
     command.args(&order.agent[1..]).current_dir(&order.folder).stdin(Stdio::piped()).stdout(Stdio::piped());
     // The agent gets a console without a window, and what it starts shares that.
@@ -186,7 +196,7 @@ async fn work(order: &Order, place: &Place, tell: Events, events: mpsc::Unbounde
             },
             on_receive_request!(),
         )
-        .connect_with(lines(input, output, log), async |agent| converse(&agent, order, place, tell, events, starter, &mut record).await)
+        .connect_with(lines(input, output, log), async |agent| converse(&agent, held, tell, events, starter, &mut record).await)
         .await;
 
     let gone = match agent.try_wait() {
@@ -200,19 +210,21 @@ async fn work(order: &Order, place: &Place, tell: Events, events: mpsc::Unbounde
     if let Err(why) = spoken {
         record.ended = format!("{why}{gone}");
     }
-    place.write(&record).map_err(|why| format!("the record could not be written: {why}"))
+    place.write(&record).map_err(|why| format!("the record could not be written: {why}"))?;
+    // Its input is closed now, on which an agent ends by itself. It has answered everything, but what it keeps of the turn it may still be writing.
+    agent.wait().await.map(drop).map_err(|why| format!("the agent's end cannot be waited for: {why}"))
 }
 
 /// The conversation, from the greeting to the end of the turn.
 async fn converse(
     agent: &ConnectionTo<Agent>,
-    order: &Order,
-    place: &Place,
+    held: &Held<'_>,
     tell: Events,
     mut events: mpsc::UnboundedReceiver<Event>,
     starter: &mut Starter,
     record: &mut Option<Record>,
 ) -> std::result::Result<(), Error> {
+    let Held { order, place, family } = held;
     let own = Implementation::new("legatus", env!("CARGO_PKG_VERSION"));
     let able = agent.send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(own)).block_task().await?.agent_capabilities;
     let (session, offered) = match &order.session {
@@ -278,7 +290,11 @@ async fn converse(
                 unanswered += 1;
                 let _ = heard.send(());
             }
-            Event::Stop => agent.send_notification(CancelNotification::new(session.clone()))?,
+            Event::Stop => {
+                // The agent ends its commands, and with them goes the trace to what they started.
+                family.borrow_mut().look().map_err(Error::into_internal_error)?;
+                agent.send_notification(CancelNotification::new(session.clone()))?;
+            }
             Event::Answered(answer) => {
                 unanswered -= 1;
                 speech.pause();
@@ -296,6 +312,7 @@ async fn converse(
     }
     record.words = speech.text;
     record.open = agent.is_incoming_closed();
+    family.borrow_mut().look().map_err(Error::into_internal_error)?;
     if !record.open
         && able.session_capabilities.close.is_some()
         && let Err(why) = agent.send_request(CloseSessionRequest::new(session)).block_task().await
