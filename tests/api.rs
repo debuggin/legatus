@@ -62,6 +62,7 @@ fn a_long_answer_crosses_a_proxy_that_cuts_silent_connections() {
             json!({"choices":[],"usage":{"completion_tokens":6}})
         )
         .unwrap();
+        writer.flush().unwrap();
     } else {
         let _ = write!(writer, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}", answer("stop", "marble"));
     }
@@ -84,17 +85,20 @@ fn delta(writer: &mut impl Write, text: &str) {
 #[test]
 fn interrupted_streams_keep_their_text_without_replaying_or_leaking_a_key() {
     for task in ["cancel", "now", "eof", "length", "error"] {
-        let api = Api::new(task);
+        let api = Api::new(&format!("stream-{task}"));
         api.start(task, "hi");
         api.models(json!([{"id":"a"}]));
         let mut req = api.receive("/v1/chat/completions");
         let _: Value = serde_json::from_reader(req.as_reader()).unwrap();
-        let mut writer = req.into_writer();
-        open_stream(&mut writer);
-        delta(&mut writer, "first fictional-");
-        delta(&mut writer, "test-value");
+        let mut body = Vec::new();
+        delta(&mut body, "first fictional-");
+        delta(&mut body, "test-value");
         match task {
             "cancel" | "now" => {
+                let mut writer = req.into_writer();
+                open_stream(&mut writer);
+                writer.write_all(&body).unwrap();
+                writer.flush().unwrap();
                 thread::sleep(Duration::from_millis(100));
                 let mut cmd = api.place.command(&["stop", task]);
                 if task == "now" {
@@ -102,16 +106,24 @@ fn interrupted_streams_keep_their_text_without_replaying_or_leaking_a_key() {
                 }
                 succeeds(&cmd.output().unwrap());
             }
-            "eof" => delta(&mut writer, "more"),
-            "length" => write!(
-                writer,
-                "data: {}\n\ndata: [DONE]\n\n",
-                json!({"choices":[{"finish_reason":"length"}],"usage":{"completion_tokens":7}})
-            )
-            .unwrap(),
-            _ => write!(writer, "data: {}\n\n", json!({"error":{"message":format!("denied {TOKEN}")}})).unwrap(),
+            _ => {
+                match task {
+                    "eof" => delta(&mut body, "more"),
+                    "length" => write!(
+                        body,
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"choices":[{"finish_reason":"length"}],"usage":{"completion_tokens":7}})
+                    )
+                    .unwrap(),
+                    _ => write!(body, "data: {}\n\n", json!({"error":{"message":format!("denied {TOKEN}")}})).unwrap(),
+                }
+                req.respond(
+                    tiny_http::Response::from_data(body)
+                        .with_header(tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap()),
+                )
+                .unwrap();
+            }
         }
-        drop(writer);
         let output = api.place.run(&["wait", task]);
         let why = fails(&output);
         assert!(
