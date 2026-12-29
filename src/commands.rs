@@ -1,0 +1,202 @@
+//! The four commands. Each joins the holder of the agent if there is one, and starts one if it needs to.
+
+use std::env;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::windows::io::OwnedHandle;
+
+use crate::Result;
+use crate::holder::{Order, Report, Request};
+use crate::record::{Place, Record};
+use crate::system_windows as system;
+
+/// The holder of a task's agent, joined.
+struct Holder {
+    pipe: File,
+    process: OwnedHandle,
+}
+
+impl Holder {
+    fn join(place: &Place) -> Result<Option<Holder>> {
+        let joined = system::join_pipe(&place.pipe()).map_err(|why| format!("the holder cannot be joined: {why}"))?;
+        Ok(joined.map(|(pipe, process)| Holder { pipe, process }))
+    }
+
+    /// Sends the request. When that fails the holder is ending, which its caller waits for in any case.
+    fn ask(&mut self, request: &Request) -> bool {
+        let line = serde_json::to_string(request).expect("a request is JSON") + "\n";
+        self.pipe.write_all(line.as_bytes()).is_ok()
+    }
+
+    /// Whether the agent has the words. If not, the holder is ending.
+    fn say(&mut self, words: &str) -> bool {
+        self.ask(&Request::Say(words.to_owned())) && matches!(BufReader::new(&self.pipe).read_line(&mut String::new()), Ok(1..))
+    }
+
+    /// Lets go of the pipe first: as long as anybody holds an end of it, no next holder can serve its name.
+    fn until_gone(self) -> Result<()> {
+        drop(self.pipe);
+        until_gone(&self.process)
+    }
+}
+
+fn until_gone(process: &OwnedHandle) -> Result<()> {
+    system::wait_until_gone(process).map_err(|why| format!("the holder cannot be waited for: {why}"))
+}
+
+/// A closed pipe, as behind `legatus wait TASK | head -1`, is no reason to panic.
+pub fn print(line: &str) -> Result<()> {
+    writeln!(io::stdout(), "{line}").map_err(|why| why.to_string())
+}
+
+/// Starts a holder. Back with the conversation and the holder's process when the agent has the words.
+fn launch(place: &Place, order: &Order) -> Result<(String, OwnedHandle)> {
+    let told = |why: io::Error| format!("the holder could not be started: {why}");
+    let program = env::current_exe().map_err(told)?;
+    let errors = OpenOptions::new().create(true).append(true).open(place.file("err")).map_err(told)?;
+    let (input, mut to) = io::pipe().map_err(told)?;
+    let (from, output) = io::pipe().map_err(told)?;
+    let started = system::start_apart(&program, "hold", [&input, &output, &errors]).map_err(told)?;
+    drop((input, output));
+    let order_line = serde_json::to_string(order).expect("an order is JSON") + "\n";
+    to.write_all(order_line.as_bytes()).map_err(told)?;
+    let mut report = String::new();
+    BufReader::new(from).read_line(&mut report).map_err(told)?;
+    let report: Report =
+        serde_json::from_str(&report).map_err(|_| format!("the holder ended without a word, see {}", place.file("err").display()))?;
+    let session = report?;
+    if started.bound && order.words.is_some() {
+        eprintln!("{}: it ends with whoever started it, whose Windows job lets nothing go", order.task);
+    }
+    Ok((session, started.process))
+}
+
+/// Takes up the conversation again, with the words or, without any, to end its open turn.
+fn again(place: &Place, kept: Record, words: Option<&str>) -> Result<(String, OwnedHandle)> {
+    let order = Order {
+        task: place.task().into(),
+        agent: kept.agent,
+        folder: kept.folder,
+        session: Some(kept.session),
+        options: kept.options,
+        environment: kept.environment,
+        words: words.map(Into::into),
+    };
+    launch(place, &order)
+}
+
+/// Waits until no holder is left and ends the turn that one has left open: an agent that was cut off still believes that it works, and might take
+/// that up again one day. Whoever comes first does it, and the others wait for that. Gives the record as it is then.
+pub fn settle(place: &Place) -> Result<Option<Record>> {
+    loop {
+        if let Some(holder) = Holder::join(place)? {
+            holder.until_gone()?;
+        }
+        let Some(kept) = place.read()?.filter(|kept| kept.open) else { return place.read() };
+        match again(place, kept, None) {
+            Ok((_, holder)) => until_gone(&holder)?,
+            Err(_) if Holder::join(place)?.is_some() => continue,
+            Err(why) => eprintln!("{}: its open turn could not be ended: {why}", place.task()),
+        }
+        return place.read();
+    }
+}
+
+/// Whether the turn is open and nobody is there who could end it.
+pub fn is_left_open(place: &Place) -> bool {
+    matches!(place.read(), Ok(Some(Record { open: true, .. }))) && matches!(Holder::join(place), Ok(None))
+}
+
+fn unknown(task: &str) -> String {
+    format!("{task}: no agent has worked on it")
+}
+
+/// What is said of an agent at its start and stays with it.
+#[derive(Default)]
+pub struct Settings<'a> {
+    pub session: Option<&'a str>,
+    pub options: Vec<(String, String)>,
+    pub environment: Vec<(String, String)>,
+}
+
+pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Result<()> {
+    let place = Place::of(task)?;
+    if Holder::join(&place)?.is_some() {
+        return Err(format!("{task}: its agent runs already; say gives it words"));
+    }
+    if is_left_open(&place) && settle(&place)?.is_some_and(|old| old.open) {
+        eprintln!("{task}: the conversation it had before keeps an open turn, and is forgotten here");
+    }
+    let order = Order {
+        task: task.into(),
+        agent: agent.iter().map(|part| (*part).to_owned()).collect(),
+        folder: env::current_dir().map_err(|why| why.to_string())?,
+        session: settings.session.map(Into::into),
+        options: settings.options,
+        environment: settings.environment,
+        words: Some(words.into()),
+    };
+    let (session, _) = launch(&place, &order).map_err(|why| format!("{task}: {why}"))?;
+    print(&format!("{task}: it works, session {session}"))
+}
+
+pub fn say(task: &str, words: &str) -> Result<()> {
+    let place = Place::of(task)?;
+    loop {
+        if let Some(mut holder) = Holder::join(&place)? {
+            if holder.say(words) {
+                return print(&format!("{task}: it has the words"));
+            }
+            holder.until_gone()?;
+        }
+        let kept = place.read()?.ok_or_else(|| unknown(task))?;
+        match again(&place, kept, Some(words)) {
+            Ok((session, _)) => return print(&format!("{task}: it had ended and works again, session {session}")),
+            // Somebody else has just taken it up again, and that one gets the words.
+            Err(_) if Holder::join(&place)?.is_some() => {}
+            Err(why) => return Err(format!("{task}: {why}")),
+        }
+    }
+}
+
+pub fn wait(task: &str) -> Result<()> {
+    let place = Place::of(task)?;
+    let kept = settle(&place)?.ok_or_else(|| unknown(task))?;
+    for note in &kept.notes {
+        eprintln!("{task}: {note}");
+    }
+    if !kept.words.is_empty() {
+        print(&kept.words)?;
+    }
+    let (session, ended) = (&kept.session, &kept.ended);
+    match ended.as_str() {
+        "end_turn" => Ok(()),
+        "" => Err(format!(
+            "{task}: how its turn ended is not known, since its holder was ended or could not write that down; say goes on with it, session {session}"
+        )),
+        why => Err(format!("{task}: its turn ended: {why}, session {session}")),
+    }
+}
+
+pub fn stop(task: &str, now: bool) -> Result<()> {
+    let place = Place::of(task)?;
+    let ran = Holder::join(&place)?;
+    let did = ran.is_some() || is_left_open(&place);
+    let forced = now && ran.is_some();
+    if let Some(mut holder) = ran {
+        holder.ask(if now { &Request::End } else { &Request::Stop });
+        // Until it has read the request it needs the other end of the pipe.
+        until_gone(&holder.process)?;
+    }
+    // What an agent leaves open that does not answer, its guard ends with a new one. Nobody has to wait for that.
+    let kept = if forced { place.read()? } else { settle(&place)? };
+    match kept {
+        Some(kept) if kept.open && !forced => {
+            Err(format!("{task}: no agent runs any more, but its turn is still open in session {}", kept.session))
+        }
+        Some(kept) if did => print(&format!("{task}: ended, session {}", kept.session)),
+        None if did => print(&format!("{task}: ended before it had the words")),
+        Some(_) => print(&format!("{task}: no agent runs")),
+        None => Err(unknown(task)),
+    }
+}

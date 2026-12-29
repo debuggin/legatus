@@ -2,6 +2,7 @@
 name = "legatus"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.101"
 publish = false
 description = "Starts an agent that speaks ACP, speaks to it while it works, waits for it and stops it"
 
@@ -12,19 +13,26 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync"] }
 windows-sys = { version = "0.101", features = [
+    "Wdk_System_Threading",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
-    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_JobObjects",
+    "Win32_System_Kernel",
     "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
 agent-client-protocol = { version = "5.10.0", features = ["stdio"] }
 
+[profile.dev]
+trim-paths = "object"
+
 [profile.release]
+trim-paths = "object"
 lto = true
 codegen-units = 1
 strip = true

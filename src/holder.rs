@@ -1,13 +1,15 @@
 //! The holder: one process for each agent that works. It starts the agent, speaks ACP with it over the agent's standard input and output, and
 //! serves the pipe on which the short commands join. It ends with the agent's turn, and takes along all that the agent started.
 
-use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::pin::pin;
 use std::process::{ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
+use std::{env, mem};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -15,15 +17,17 @@ use agent_client_protocol::v1::schema::{
     CancelNotification, CloseSessionRequest, ContentBlock, ContentChunk, Implementation, InitializeRequest, LoadSessionRequest, MessageId,
     NewSessionRequest, PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionValue, SessionConfigValueId, SessionId, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    SessionConfigOptionValue, SessionConfigSelect, SessionConfigSelectOptions, SessionConfigValueId, SessionId, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionRequest,
 };
-use agent_client_protocol::{Agent, Client, Error, Lines, on_receive_notification, on_receive_request};
+use agent_client_protocol::{Agent, Client, Error, ErrorCode, Lines, on_receive_notification, on_receive_request};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::guard::{Guard, Watch};
 use crate::record::{Place, Record};
 use crate::{Result, system_windows as system};
 
@@ -37,6 +41,8 @@ pub struct Order {
     pub session: Option<String>,
     /// Options of the conversation, such as the model, each with the value it is to have.
     pub options: Vec<(String, String)>,
+    /// Variables that the agent gets beside those of whoever starts the holder.
+    pub environment: Vec<(String, String)>,
     /// Without words the conversation is taken up only to end the turn that is still open in it.
     pub words: Option<String>,
 }
@@ -57,7 +63,8 @@ pub enum Request {
 /// What the holder waits for, in the order in which it came.
 enum Event {
     Update(Box<SessionUpdate>),
-    Refused(String),
+    /// Something that whoever waits should know.
+    Note(String),
     Answered(std::result::Result<PromptResponse, Error>),
     Say(String, oneshot::Sender<()>),
     Stop,
@@ -67,16 +74,15 @@ type Events = mpsc::UnboundedSender<Event>;
 
 pub fn hold() -> ExitCode {
     let mut starter = Starter(true);
-    // Letting go of the job ends this process too, so it is kept until everything is said.
-    let job = system::Job::enter().map_err(|why| format!("no Windows job for the agent: {why}"));
     let done = take_order().and_then(|order| {
-        let job = job.as_ref().map_err(Clone::clone)?;
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|why| why.to_string())?;
-        runtime.block_on(run(order, job, &mut starter))
+        runtime.block_on(run(order, &mut starter))
     });
     let Err(why) = done else { return ExitCode::SUCCESS };
-    eprintln!("legatus: {why}");
-    starter.report(Err(why));
+    // Nobody waits for a first word any more, so the file for errors is where somebody may look.
+    if !starter.report(Err(why.clone())) {
+        eprintln!("legatus: {why}");
+    }
     ExitCode::FAILURE
 }
 
@@ -92,34 +98,58 @@ fn take_order() -> Result<Order> {
 struct Starter(bool);
 
 impl Starter {
-    fn report(&mut self, report: Report) {
-        if std::mem::take(&mut self.0) {
-            // The starter may have been ended while it waited; the agent works all the same.
-            let _ = writeln!(io::stdout(), "{}", serde_json::to_string(&report).expect("two texts are JSON"));
-        }
+    /// False when it has had its word already, or was ended while it waited; the agent works all the same.
+    fn report(&mut self, report: Report) -> bool {
+        mem::take(&mut self.0) && writeln!(io::stdout(), "{}", serde_json::to_string(&report).expect("two texts are JSON")).is_ok()
     }
 }
 
 /// What one holder has in hand.
-struct Held<'job> {
+struct Held {
     order: Order,
     place: Place,
-    family: RefCell<system::Family<'job>>,
+    /// The task's record of a turn that is still open.
+    left: Option<Record>,
+    mark: String,
 }
 
-async fn run(order: Order, job: &system::Job, starter: &mut Starter) -> Result<()> {
+async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     let place = Place::of(&order.task)?;
-    let pipe = system::serve_pipe(&place.pipe(), true).map_err(|why| format!("{}: its agent runs already, or {why}", order.task))?;
+    let pipe = system::serve_pipe(&place.pipe(), true).map_err(|why| match why.kind() {
+        io::ErrorKind::PermissionDenied => "its agent runs already; say gives it words".into(),
+        _ => format!("its pipe could not be made: {why}"),
+    })?;
+    // From here on the task is this holder's alone.
+    let left = place.read()?.filter(|kept| kept.open);
+    if left.is_none() && order.words.is_none() {
+        starter.report(Ok(String::new()));
+        return Ok(());
+    }
+    let watch = Watch { task: order.task.clone(), mark: place.own_mark(), closes: order.words.is_none() };
+    // The guard is not in the job, or it would end with it.
+    let guard = Guard::start(&watch).map_err(|why| format!("its guard could not be started: {why}"))?;
+    // Letting go of the job ends this process too, so nobody ever does.
+    let job: &'static system::Job =
+        Box::leak(Box::new(system::Job::enter().map_err(|why| format!("no Windows job for the agent: {why}"))?));
+    if left.is_some() {
+        system::end_family(None, &place.mark()).map_err(|why| format!("what its last agent started may still run: {why}"))?;
+    }
+    if order.session.is_none() {
+        for file in ["log", "err"].map(|ending| place.file(ending)) {
+            File::create(&file).map_err(|why| format!("{}: {why}", file.display()))?;
+        }
+    }
     let (tell, events) = mpsc::unbounded_channel();
     let (end, ended) = oneshot::channel();
     tokio::spawn(serve(place.pipe(), pipe, tell.clone(), end));
-    let held = Held { order, place, family: RefCell::new(system::Family::of(job)) };
+    let held = Held { order, place, left, mark: watch.mark };
     let done = tokio::select! {
         done = work(&held, tell, events, starter) => done,
         // The record says that the turn is open, as it is.
-        _ = ended => Ok(()),
+        _ = ended => Err("it was ended".into()),
     };
-    held.family.into_inner().end().map_err(|why| format!("something the agent started may still run: {why}"))?;
+    system::end_family(Some(job), &held.mark).map_err(|why| format!("something the agent started may still run: {why}"))?;
+    guard.dismiss();
     done
 }
 
@@ -132,7 +162,7 @@ async fn serve(name: String, mut pipe: NamedPipeServer, tell: Events, end: onesh
             Ok(next) => next,
             Err(why) => return eprintln!("legatus: nobody can join any more: {why}"),
         };
-        let guest = std::mem::replace(&mut pipe, next);
+        let guest = mem::replace(&mut pipe, next);
         if joined.is_ok() {
             tokio::spawn(answer(guest, tell.clone(), end.clone()));
         }
@@ -166,10 +196,16 @@ async fn answer(pipe: NamedPipeServer, tell: Events, end: Arc<Mutex<Option<onesh
 }
 
 /// Starts the agent, has the conversation, and writes down how it ended.
-async fn work(held: &Held<'_>, tell: Events, events: mpsc::UnboundedReceiver<Event>, starter: &mut Starter) -> Result<()> {
+async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>, starter: &mut Starter) -> Result<()> {
     let Held { order, place, .. } = held;
+    // A program that was named by a path from here is found again from here, wherever it is spoken to.
+    env::set_current_dir(&order.folder).map_err(|why| format!("{}: {why}", order.folder.display()))?;
     let mut command = Command::new(&order.agent[0]);
-    command.args(&order.agent[1..]).current_dir(&order.folder).stdin(Stdio::piped()).stdout(Stdio::piped());
+    command.args(&order.agent[1..]).stdin(Stdio::piped()).stdout(Stdio::piped());
+    command.envs(order.environment.iter().map(|(name, value)| (name, value)));
+    let mut marks = env::var_os(system::AGENTS).unwrap_or_default();
+    marks.push(&held.mark);
+    command.env(system::AGENTS, marks);
     // The agent gets a console without a window, and what it starts shares that.
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let mut agent = command.spawn().map_err(|why| format!("{}: {why}", order.agent[0]))?;
@@ -177,6 +213,8 @@ async fn work(held: &Held<'_>, tell: Events, events: mpsc::UnboundedReceiver<Eve
     let log = OpenOptions::new().create(true).append(true).open(place.file("log")).map_err(|why| format!("log: {why}"))?;
 
     let mut record = None;
+    let gone = Arc::new(AtomicBool::new(false));
+    let lines = lines(input, output, log, tell.clone(), gone.clone());
     let (updates, refusals) = (tell.clone(), tell.clone());
     let spoken = Client
         .v1()
@@ -191,67 +229,92 @@ async fn work(held: &Held<'_>, tell: Events, events: mpsc::UnboundedReceiver<Eve
         .on_receive_request(
             async move |asked: RequestPermissionRequest, responder, _| {
                 let what = asked.tool_call.fields.title.clone().unwrap_or_else(|| asked.tool_call.tool_call_id.to_string());
-                let _ = refusals.send(Event::Refused(what));
+                let _ = refusals.send(Event::Note(format!("it asked for permission and was refused: {what}")));
                 responder.respond(refuse(&asked))
             },
             on_receive_request!(),
         )
-        .connect_with(lines(input, output, log), async |agent| converse(&agent, held, tell, events, starter, &mut record).await)
+        .connect_with(lines, async |agent| converse(&agent, held, tell, events, starter, &mut record).await)
         .await;
 
-    let gone = match agent.try_wait() {
-        Ok(Some(status)) => format!(" (the agent ended: {status})"),
-        _ => String::new(),
+    // Who has closed its output has ended, or is about to, since its input is closed now as well.
+    let status = if gone.load(Ordering::Relaxed) { agent.wait().await.ok() } else { None };
+    let why = match (status, spoken) {
+        (Some(status), _) => Some(format!("the agent ended before its turn did ({status})")),
+        (None, Err(why)) => Some(told(&why)),
+        (None, Ok(())) => None,
     };
     let Some(mut record) = record else {
-        let why = spoken.err().map_or_else(|| "no conversation".into(), |why| why.to_string());
-        return Err(format!("{why}{gone}; see {}", place.file("err").display()));
+        let why = why.unwrap_or_else(|| "it had no conversation".into());
+        return Err(format!("{why}; what it said is in {}, its errors are in the file .err beside that", place.file("log").display()));
     };
-    if let Err(why) = spoken {
-        record.ended = format!("{why}{gone}");
+    if let Some(why) = why
+        && record.open
+    {
+        record.ended = why;
     }
-    place.write(&record).map_err(|why| format!("the record could not be written: {why}"))?;
-    // Its input is closed now, on which an agent ends by itself. It has answered everything, but what it keeps of the turn it may still be writing.
+    place.write(&record).map_err(|why| format!("how the turn ended could not be written down: {why}"))?;
+    // An agent may answer that a turn is over, and that the conversation is closed, before it has written that down itself, and nothing in ACP says
+    // when it has. Its own end does, and it comes by itself now that its input is closed.
     agent.wait().await.map(drop).map_err(|why| format!("the agent's end cannot be waited for: {why}"))
+}
+
+/// An agent that is not signed in says so in an error of its own.
+fn told(why: &Error) -> String {
+    match why.code {
+        ErrorCode::AUTH_REQUIRED => format!("the agent is not signed in, which its own program can do: {why}"),
+        _ => why.to_string(),
+    }
 }
 
 /// The conversation, from the greeting to the end of the turn.
 async fn converse(
     agent: &ConnectionTo<Agent>,
-    held: &Held<'_>,
+    held: &Held,
     tell: Events,
     mut events: mpsc::UnboundedReceiver<Event>,
     starter: &mut Starter,
-    record: &mut Option<Record>,
+    kept: &mut Option<Record>,
 ) -> std::result::Result<(), Error> {
-    let Held { order, place, family } = held;
-    let own = Implementation::new("legatus", env!("CARGO_PKG_VERSION"));
-    let able = agent.send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(own)).block_task().await?.agent_capabilities;
-    let (session, offered) = match &order.session {
-        None => {
-            let made = agent.send_request(NewSessionRequest::new(&order.folder)).block_task().await?;
-            (made.session_id, made.config_options)
-        }
-        Some(session) => {
-            let id = SessionId::new(session.as_str());
-            let offered = if able.session_capabilities.resume.is_some() {
-                agent.send_request(ResumeSessionRequest::new(id.clone(), &order.folder)).block_task().await?.config_options
-            } else if able.load_session {
-                agent.send_request(LoadSessionRequest::new(id.clone(), &order.folder)).block_task().await?.config_options
-            } else {
-                return Err(Error::method_not_found().data("this agent cannot take up a conversation again"));
-            };
-            (id, offered)
+    let Held { order, place, left, .. } = held;
+    let mut early = Vec::new();
+    let opened = {
+        let mut opening = pin!(open(agent, order));
+        loop {
+            tokio::select! {
+                // What comes before the first words is no answer to them: an agent may tell the whole conversation again that it takes up.
+                biased;
+                Some(event) = events.recv() => match event {
+                    Event::Stop if order.words.is_some() => return Err(Error::request_cancelled().data("it was stopped before it had the words")),
+                    Event::Say(..) => early.push(event),
+                    _ => {}
+                },
+                opened = &mut opening => break opened?,
+            }
         }
     };
-    if order.words.is_some() {
-        set_options(agent, &session, offered.unwrap_or_default(), &order.options).await?;
+    let Some((session, can_close)) = opened else {
+        // It has forgotten the conversation, and the open turn with it.
+        *kept = left.clone().map(|left| Record { open: false, ..left });
+        starter.report(Ok(String::new()));
+        return Ok(());
+    };
+    // Only what was left open in this conversation can be ended in it.
+    if left.as_ref().is_some_and(|left| left.session == session.to_string()) {
+        agent.send_notification(CancelNotification::new(session.clone()))?;
     }
-    let record = record.insert(Record {
+    let Some(words) = &order.words else {
+        starter.report(Ok(session.to_string()));
+        close(agent, session, can_close).await?;
+        *kept = left.clone().map(|left| Record { open: false, ..left });
+        return Ok(());
+    };
+    let record = kept.insert(Record {
         agent: order.agent.clone(),
         folder: order.folder.clone(),
         session: session.to_string(),
         options: order.options.clone(),
+        environment: order.environment.clone(),
         holder: std::process::id(),
         open: true,
         ended: String::new(),
@@ -270,29 +333,28 @@ async fn converse(
         )
     };
     // Words said during a turn are a prompt of their own, and each prompt has its answer: the turn is over with the last one.
-    let mut unanswered = 0;
+    let mut unanswered = 1;
     let mut speech = Speech::default();
-    match &order.words {
-        Some(words) => {
-            prompt(words.clone())?;
-            unanswered += 1;
-        }
-        None => agent.send_notification(CancelNotification::new(session.clone()))?,
-    }
+    let mut stopping = false;
+    prompt(words.clone())?;
     starter.report(Ok(session.to_string()));
+    for event in early {
+        let _ = tell.send(event);
+    }
     while unanswered > 0 {
         let Some(event) = events.recv().await else { break };
         match event {
             Event::Update(update) => speech.hear(*update),
-            Event::Refused(what) => record.notes.push(format!("it asked for permission and was refused: {what}")),
+            Event::Note(note) => record.notes.push(note),
+            // After a stop they would begin a new turn. Whoever says them sees that the holder ends, and takes the agent up again.
+            Event::Say(..) if stopping => {}
             Event::Say(words, heard) => {
                 prompt(words)?;
                 unanswered += 1;
                 let _ = heard.send(());
             }
             Event::Stop => {
-                // The agent ends its commands, and with them goes the trace to what they started.
-                family.borrow_mut().look().map_err(Error::into_internal_error)?;
+                stopping = true;
                 agent.send_notification(CancelNotification::new(session.clone()))?;
             }
             Event::Answered(answer) => {
@@ -303,21 +365,53 @@ async fn converse(
                 {
                     record.notes.push(format!("it did not take what was said: {why}"));
                 }
-                record.ended = answer.map_or_else(|why| why.to_string(), |answer| name_of(&answer));
+                record.ended = answer.map_or_else(|why| told(&why), |answer| name_of(&answer));
             }
         }
     }
-    if order.words.is_none() {
-        record.ended = "cancelled".into();
-    }
     record.words = speech.text;
     record.open = agent.is_incoming_closed();
-    family.borrow_mut().look().map_err(Error::into_internal_error)?;
     if !record.open
-        && able.session_capabilities.close.is_some()
-        && let Err(why) = agent.send_request(CloseSessionRequest::new(session)).block_task().await
+        && let Err(why) = close(agent, session, can_close).await
     {
         record.notes.push(format!("it did not close the conversation: {why}"));
+    }
+    Ok(())
+}
+
+/// Greets the agent and opens the conversation. Gives it with whether the agent can close one, or None when the agent is only to end an open turn
+/// and keeps no conversations.
+async fn open(agent: &ConnectionTo<Agent>, order: &Order) -> std::result::Result<Option<(SessionId, bool)>, Error> {
+    let own = Implementation::new("legatus", env!("CARGO_PKG_VERSION"));
+    let able = agent.send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(own)).block_task().await?.agent_capabilities;
+    let (session, offered) = match &order.session {
+        None => {
+            let made = agent.send_request(NewSessionRequest::new(&order.folder)).block_task().await?;
+            (made.session_id, made.config_options)
+        }
+        Some(session) => {
+            let id = SessionId::new(session.as_str());
+            let offered = if able.session_capabilities.resume.is_some() {
+                agent.send_request(ResumeSessionRequest::new(id.clone(), &order.folder)).block_task().await?.config_options
+            } else if able.load_session {
+                agent.send_request(LoadSessionRequest::new(id.clone(), &order.folder)).block_task().await?.config_options
+            } else if order.words.is_none() {
+                return Ok(None);
+            } else {
+                return Err(Error::method_not_found().data("this agent cannot take up a conversation again"));
+            };
+            (id, offered)
+        }
+    };
+    if order.words.is_some() {
+        set_options(agent, &session, offered.unwrap_or_default(), &order.options).await?;
+    }
+    Ok(Some((session, able.session_capabilities.close.is_some())))
+}
+
+async fn close(agent: &ConnectionTo<Agent>, session: SessionId, can_close: bool) -> std::result::Result<(), Error> {
+    if can_close {
+        agent.send_request(CloseSessionRequest::new(session)).block_task().await?;
     }
     Ok(())
 }
@@ -329,31 +423,71 @@ async fn set_options(
     mut offered: Vec<SessionConfigOption>,
     wanted: &[(String, String)],
 ) -> std::result::Result<(), Error> {
-    let now = |offered: &[SessionConfigOption], id: &str| {
-        offered.iter().find(|option| option.id.to_string() == id).map(|option| match &option.kind {
+    let mut set = Vec::new();
+    for (id, wanted) in wanted {
+        let option = offered.iter().find(|option| option.id.to_string() == *id);
+        let (value, sent) = match option.map(|option| &option.kind) {
+            Some(SessionConfigKind::Select(select)) => {
+                let value = value_of(select, wanted);
+                let sent = SessionConfigOptionValue::value_id(SessionConfigValueId::new(value.as_str()));
+                (value, sent)
+            }
+            Some(SessionConfigKind::Boolean(_)) if let Ok(on) = wanted.parse() => (wanted.clone(), SessionConfigOptionValue::boolean(on)),
+            _ => return Err(not_taken(id, wanted, &offered, None)),
+        };
+        let request = SetSessionConfigOptionRequest::new(session.clone(), SessionConfigId::new(id.as_str()), sent);
+        offered = match agent.send_request(request).block_task().await {
+            Ok(set) => set.config_options,
+            Err(why) => return Err(not_taken(id, wanted, &offered, Some(why))),
+        };
+        set.push((id, value));
+    }
+    for (id, value) in set {
+        let is = offered.iter().find(|option| option.id.to_string() == *id).map(|option| match &option.kind {
             SessionConfigKind::Select(select) => select.current_value.to_string(),
             SessionConfigKind::Boolean(switch) => switch.current_value.to_string(),
             _ => "of a kind that legatus does not know".into(),
-        })
-    };
-    for (id, value) in wanted {
-        let switch = offered.iter().any(|option| option.id.to_string() == *id && matches!(option.kind, SessionConfigKind::Boolean(_)));
-        let value = match value.parse() {
-            Ok(on) if switch => SessionConfigOptionValue::boolean(on),
-            _ => SessionConfigOptionValue::value_id(SessionConfigValueId::new(value.as_str())),
-        };
-        let request = SetSessionConfigOptionRequest::new(session.clone(), SessionConfigId::new(id.as_str()), value);
-        let refused = |why: Error| Error::invalid_params().data(format!("the agent did not take the option {id}: {why}"));
-        offered = agent.send_request(request).block_task().await.map_err(refused)?.config_options;
-    }
-    for (id, value) in wanted {
-        let is = now(&offered, id);
-        if is.as_ref() != Some(value) {
+        });
+        if is.as_ref() != Some(&value) {
             let is = is.unwrap_or_else(|| "not there".into());
             return Err(Error::invalid_params().data(format!("the option {id} was set to {value} and is {is}")));
         }
     }
     Ok(())
+}
+
+/// Every value that an option can have, with the name that the agent shows for it.
+fn values(select: &SessionConfigSelect) -> Vec<(String, &str)> {
+    let all = match &select.options {
+        SessionConfigSelectOptions::Ungrouped(options) => options.iter().collect(),
+        SessionConfigSelectOptions::Grouped(groups) => groups.iter().flat_map(|group| &group.options).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    all.into_iter().map(|option| (option.value.to_string(), option.name.as_str())).collect()
+}
+
+/// A person knows a model by the name that is shown, a script by its value. What is neither goes to the agent as it is, which may know better.
+fn value_of(select: &SessionConfigSelect, wanted: &str) -> String {
+    let all = values(select);
+    let by_value = all.iter().find(|(value, _)| value.eq_ignore_ascii_case(wanted));
+    let found = by_value.or_else(|| all.iter().find(|(_, name)| name.eq_ignore_ascii_case(wanted)));
+    found.map_or_else(|| wanted.to_owned(), |(value, _)| value.clone())
+}
+
+fn not_taken(id: &str, wanted: &str, offered: &[SessionConfigOption], why: Option<Error>) -> Error {
+    let offers: Vec<String> = offered
+        .iter()
+        .map(|option| match &option.kind {
+            SessionConfigKind::Select(select) => {
+                let values: Vec<String> = values(select).into_iter().map(|(value, _)| value).collect();
+                format!("{} ({})", option.id, values.join(", "))
+            }
+            SessionConfigKind::Boolean(_) => format!("{} (true, false)", option.id),
+            _ => option.id.to_string(),
+        })
+        .collect();
+    let why = why.map(|why| format!(": {why}")).unwrap_or_default();
+    Error::invalid_params().data(format!("the agent did not take the option {id}={wanted}{why}. It offers {}", offers.join(", ")))
 }
 
 /// ACP's own name of the reason, such as `end_turn`.
@@ -399,32 +533,44 @@ impl Speech {
     }
 }
 
-/// The agent's two pipes as lines, each also written to the log with its time in milliseconds.
+/// The agent's two pipes as lines, each also written to the log with its time in milliseconds. `gone` tells that the agent has closed its output.
 fn lines(
     input: ChildStdin,
     output: ChildStdout,
     log: File,
+    tell: Events,
+    gone: Arc<AtomicBool>,
 ) -> Lines<impl futures::Sink<String, Error = io::Error> + Send + 'static, impl futures::Stream<Item = io::Result<String>> + Send + 'static>
 {
-    fn note(mut log: &File, sign: char, line: &str) -> io::Result<()> {
+    // The agent's work is worth more than the log of it, so a full disk doesn't end the turn.
+    let told = AtomicBool::new(false);
+    let log = Arc::new(move |sign: char, line: &str| {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
-        writeln!(log, "{now} {sign} {line}")
-    }
-    let log = Arc::new(log);
+        if let Err(why) = (&log).write_all(format!("{now} {sign} {line}\n").as_bytes())
+            && !told.swap(true, Ordering::Relaxed)
+        {
+            let _ = tell.send(Event::Note(format!("its log has gaps, since it could not be written: {why}")));
+        }
+    });
     let to = futures::sink::unfold((input, log.clone()), async move |(mut input, log), line: String| {
-        note(&log, '>', &line)?;
+        log('>', &line);
         input.write_all(format!("{line}\n").as_bytes()).await?;
         input.flush().await?;
         Ok((input, log))
     });
-    let from = futures::stream::unfold((BufReader::new(output), log), async move |(mut output, log)| {
+    let from = futures::stream::unfold((BufReader::new(output), log, gone), async move |(mut output, log, gone)| {
         let mut line = Vec::new();
-        let read = output.read_until(b'\n', &mut line).await;
-        let line = String::from_utf8_lossy(&line).trim_end().to_owned();
-        match read.and_then(|size| if size == 0 { Ok(None) } else { note(&log, '<', &line).map(|()| Some(line)) }) {
-            Ok(None) => None,
-            Ok(Some(line)) => Some((Ok(line), (output, log))),
-            Err(why) => Some((Err(why), (output, log))),
+        match output.read_until(b'\n', &mut line).await {
+            Ok(0) => {
+                gone.store(true, Ordering::Relaxed);
+                None
+            }
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&line).trim_end().to_owned();
+                log('<', &line);
+                Some((Ok(line), (output, log, gone)))
+            }
+            Err(why) => Some((Err(why), (output, log, gone))),
         }
     });
     Lines::new(Box::pin(to), Box::pin(from))
