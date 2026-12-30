@@ -132,8 +132,11 @@ it kept of your agents stays in `~/.legatus/agents` until you delete it.
   permission all the same, the answer is no. `wait` tells you what it asked for.
 - It sets no limits of its own. An agent may work for days, and `wait` waits for days.
 
-We built it for Antigravity, and that is the only agent we have used it with so far. It says nothing to an agent that isn't in
-ACP, so others that speak it should work as well, but we haven't tried them.
+We tried Antigravity, [Codex ACP](https://github.com/agentclientprotocol/codex-acp) 2.18.0 and
+[Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp) 0.120.1 on Windows.
+With Codex, `say` uses the adapter's steering extension to reach a running turn. With Claude Code, a prompt can finish
+while a background command is still running. Legatus then closes the session and ends that command, so avoid this
+combination for work that depends on background commands.
 
 ## How fast it is
 

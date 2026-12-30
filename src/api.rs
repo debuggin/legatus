@@ -2,6 +2,7 @@
 pub mod batch;
 mod claude;
 mod config;
+pub(crate) use config::client_name;
 mod models;
 pub mod usage;
 
@@ -110,6 +111,7 @@ pub async fn run(
         None
     };
     let mut record = Record {
+        client_name: None,
         agent: vec![],
         folder: order.folder,
         session: order.session.unwrap_or_else(|| {
@@ -147,7 +149,7 @@ pub async fn run(
                     event = events.recv() => match event {
                         Some(Event::Say(words, files, heard)) => {
                             pending.push_back((words,files));
-                            let _ = heard.send(());
+                            let _ = heard.send(Ok(()));
                         }
                         _ => break Err("cancelled".into()),
                     },

@@ -16,6 +16,8 @@ pub struct Record {
     pub chat: Option<crate::api::Chat>,
     /// The command that starts the agent.
     pub agent: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_name: Option<String>,
     pub folder: PathBuf,
     /// The agent's own name for the conversation.
     pub session: String,

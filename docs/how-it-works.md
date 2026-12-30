@@ -18,8 +18,13 @@ The holder starts the agent, speaks ACP with it and writes the log. The commands
 this machine can open. The name of the pipe comes from the task and its folder, and Windows gives a name out once, so there is
 never more than one holder for a task, however many shells try at the same time.
 
-Words that you say while the agent works are a prompt of their own, and each prompt gets its own answer. The turn is over with
-the last of them. Then the holder writes down the last words, closes the conversation, closes the agent's input and waits until
+When the agent advertises `_meta.steering.supported`, the holder sends mid-turn words with
+[`_session/steering`](https://github.com/agentclientprotocol/codex-acp/blob/main/docs/steering.md).
+An `injected` reply acknowledges the words. The original prompt still owns the answer. The holder asks for
+`idleBehavior: promptRequired` so that if the agent has gone idle, the holder can send the words once as a regular
+prompt after the previous prompt returns. Other agents receive a regular prompt for every message.
+
+After the last prompt and steering reply, the holder writes down the last words, closes the conversation, closes the agent's input and waits until
 the agent has ended by itself. That last step matters. Antigravity, for one, answers that a turn is cancelled and the
 conversation closed a little before it has written that down, and nothing in ACP says when it has. If you end it right after
 its answer, it still believes that it's working.

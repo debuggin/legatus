@@ -20,7 +20,9 @@ use agent_client_protocol::v1::schema::{
     SessionConfigOptionValue, SessionConfigSelect, SessionConfigSelectOptions, SessionConfigValueId, SessionId, SessionNotification,
     SessionUpdate, SetSessionConfigOptionRequest,
 };
-use agent_client_protocol::{Agent, Client, Error, ErrorCode, Lines, on_receive_notification, on_receive_request};
+use agent_client_protocol::{
+    Agent, Client, Error, ErrorCode, JsonRpcRequest, JsonRpcResponse, Lines, on_receive_notification, on_receive_request,
+};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::NamedPipeServer;
@@ -37,6 +39,7 @@ pub struct Order {
     pub chat: Option<crate::api::Chat>,
     pub task: String,
     pub agent: Vec<String>,
+    pub client_name: Option<String>,
     pub folder: PathBuf,
     /// The conversation to take up again.
     pub session: Option<String>,
@@ -64,13 +67,28 @@ pub enum Request {
     End,
 }
 
+type Receipt = oneshot::Sender<Result<()>>;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_session/steering", response = SteeringReply)]
+struct Steer {
+    #[serde(flatten)]
+    request: PromptRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcResponse)]
+pub(crate) struct SteeringReply {
+    outcome: String,
+}
+
 /// What the holder waits for, in the order in which it came.
 pub(crate) enum Event {
     Update(Box<SessionUpdate>),
     /// Something that whoever waits should know.
     Note(String),
     Answered(std::result::Result<PromptResponse, Error>),
-    Say(String, Option<String>, oneshot::Sender<()>),
+    Say(String, Option<String>, Receipt),
+    Steered(String, Receipt, std::result::Result<SteeringReply, Error>),
     Stop,
 }
 
@@ -231,8 +249,12 @@ async fn answer(
                 let (heard, hears) = oneshot::channel();
                 let _ = tell.send(Event::Say(words, files, heard));
                 // Without an answer the words did not arrive; the command sees that by the holder's end.
-                if hears.await.is_ok() && pipe.write_all(b"\n").await.is_err() {
-                    return;
+                if let Ok(result) = hears.await {
+                    let mut reply = result.err().unwrap_or_default().replace(['\r', '\n'], " ");
+                    reply.push('\n');
+                    if pipe.write_all(reply.as_bytes()).await.is_err() {
+                        return;
+                    }
                 }
             }
             Ok(Request::Stop) => drop(tell.send(Event::Stop)),
@@ -377,7 +399,7 @@ async fn converse(
             }
         }
     };
-    let Some((session, can_close)) = opened else {
+    let Some((session, can_close, steering)) = opened else {
         // It has forgotten the conversation, and the open turn with it.
         *kept = left.clone().map(|left| Record { open: false, ..left });
         starter.report(Ok(String::new()));
@@ -396,6 +418,7 @@ async fn converse(
     let record = kept.insert(Record {
         chat: None,
         agent: order.agent.clone(),
+        client_name: order.client_name.clone(),
         folder: order.folder.clone(),
         session: session.to_string(),
         options: order.options.clone(),
@@ -417,8 +440,10 @@ async fn converse(
             },
         )
     };
-    // Words said during a turn are a prompt of their own, and each prompt has its answer: the turn is over with the last one.
+    // A steer belongs to the running prompt. Its receipt may arrive after that prompt's answer.
     let mut unanswered = 1;
+    let mut steering_now = 0;
+    let mut deferred = std::collections::VecDeque::<(String, Receipt)>::new();
     let mut speech = Speech::default();
     let mut stopping = false;
     prompt(words.clone())?;
@@ -426,20 +451,54 @@ async fn converse(
     for event in early {
         let _ = tell.send(event);
     }
-    while unanswered > 0 {
+    while unanswered > 0 || steering_now > 0 || !deferred.is_empty() {
+        if unanswered == 0
+            && let Some((words, heard)) = deferred.pop_front()
+        {
+            prompt(words)?;
+            unanswered += 1;
+            let _ = heard.send(Ok(()));
+        }
         let Some(event) = events.recv().await else { break };
         match event {
             Event::Update(update) => speech.hear(*update),
             Event::Note(note) => record.notes.push(note),
             // After a stop they would begin a new turn. Whoever says them sees that the holder ends, and takes the agent up again.
             Event::Say(..) if stopping => {}
+            Event::Say(words, _, heard) if steering => {
+                let mut request = PromptRequest::new(session.clone(), vec![ContentBlock::from(words.clone())]);
+                // An idle agent must leave the words with us. Only a prompt gives us a turn to wait for.
+                request.meta = Some([("steering".into(), serde_json::json!({"idleBehavior":"promptRequired"}))].into_iter().collect());
+                let notify = tell.clone();
+                agent.prepare_request(Steer { request }).on_receiving_result(async move |answer| {
+                    let _ = notify.send(Event::Steered(words, heard, answer));
+                    Ok(())
+                })?;
+                steering_now += 1;
+            }
+            Event::Steered(words, heard, answer) => {
+                steering_now -= 1;
+                let result = match answer {
+                    Ok(reply) if reply.outcome == "injected" => Ok(()),
+                    Ok(reply) if reply.outcome == "promptRequired" && !stopping => {
+                        deferred.push_back((words, heard));
+                        continue;
+                    }
+                    Ok(reply) => Err(format!("steering: {}", reply.outcome)),
+                    Err(why) => Err(told(&why)),
+                };
+                let _ = heard.send(result);
+            }
             Event::Say(words, _, heard) => {
                 prompt(words)?;
                 unanswered += 1;
-                let _ = heard.send(());
+                let _ = heard.send(Ok(()));
             }
             Event::Stop => {
                 stopping = true;
+                for (_, heard) in deferred.drain(..) {
+                    let _ = heard.send(Err("stopped before the message arrived".into()));
+                }
                 agent.send_notification(CancelNotification::new(session.clone()))?;
             }
             Event::Answered(answer) => {
@@ -466,9 +525,11 @@ async fn converse(
 
 /// Greets the agent and opens the conversation. Gives it with whether the agent can close one, or None when the agent is only to end an open turn
 /// and keeps no conversations.
-async fn open(agent: &ConnectionTo<Agent>, order: &Order) -> std::result::Result<Option<(SessionId, bool)>, Error> {
-    let own = Implementation::new("legatus", env!("CARGO_PKG_VERSION"));
-    let able = agent.send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(own)).block_task().await?.agent_capabilities;
+async fn open(agent: &ConnectionTo<Agent>, order: &Order) -> std::result::Result<Option<(SessionId, bool, bool)>, Error> {
+    let own = Implementation::new(order.client_name.as_deref().unwrap_or("legatus"), env!("CARGO_PKG_VERSION"));
+    let greeting = agent.send_request(InitializeRequest::new(ProtocolVersion::V1).client_info(own)).block_task().await?;
+    let steering = greeting.meta.as_ref().and_then(|meta| meta.get("steering")).is_some_and(|v| v["supported"] == true);
+    let able = greeting.agent_capabilities;
     let (session, offered) = match &order.session {
         None => {
             let made = agent.send_request(NewSessionRequest::new(&order.folder)).block_task().await?;
@@ -491,7 +552,7 @@ async fn open(agent: &ConnectionTo<Agent>, order: &Order) -> std::result::Result
     if order.words.is_some() {
         set_options(agent, &session, offered.unwrap_or_default(), &order.options).await?;
     }
-    Ok(Some((session, able.session_capabilities.close.is_some())))
+    Ok(Some((session, able.session_capabilities.close.is_some(), steering)))
 }
 
 async fn close(agent: &ConnectionTo<Agent>, session: SessionId, can_close: bool) -> std::result::Result<(), Error> {

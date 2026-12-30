@@ -29,6 +29,70 @@ fn words_reach_the_agent_while_it_works() {
 }
 
 #[test]
+fn advertised_steering_keeps_the_prompt_open_and_reports_failures() {
+    let place = Place::new("steering");
+    succeeds(&place.run(&["start", "one", "work", "--", &agent(), "steer"]));
+    place.until_the_script_runs("one");
+    assert!(fails(&place.run(&["say", "one", "reject"])).contains("failed"));
+    assert!(fails(&place.run(&["say", "one", "error"])).contains("Invalid params"));
+    succeeds(&place.run(&["say", "one", "continue"]));
+    assert_eq!(place.alive("one"), 2);
+    succeeds(&place.run(&["say", "one", "enough"]));
+    assert!(succeeds(&place.run(&["wait", "one"])).ends_with("steered"));
+    assert_eq!(place.alive("one"), 0);
+}
+
+#[test]
+fn idle_steering_starts_a_prompt_once() {
+    let place = Place::new("idle");
+    succeeds(&place.run(&["start", "one", "work", "--", &agent(), "steer"]));
+    place.until_the_script_runs("one");
+    succeeds(&place.run(&["say", "one", "idle"]));
+    assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard idle");
+    assert_eq!(place.turn("one"), "over, closed");
+    let log = std::fs::read_to_string(place.file("one", "log")).unwrap();
+    assert_eq!(log.matches("_session/steering").count(), 1);
+    assert_eq!(log.matches("session/prompt").count(), 2);
+}
+
+#[test]
+fn the_selected_client_name_stays_with_its_agent() {
+    let place = Place::new("client");
+    let config = place.file("config", "toml");
+    std::fs::write(&config, "[agents.worker]\nclient_name = 'My launcher'").unwrap();
+    succeeds(&place.run(&["start", "one", "--profile", "worker", "hi", "--", &agent()]));
+    assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard hi");
+    std::fs::remove_file(config).unwrap();
+    succeeds(&place.run(&["say", "one", "again"]));
+    succeeds(&place.run(&["wait", "one"]));
+    let log = std::fs::read_to_string(place.file("one", "log")).unwrap();
+    assert_eq!(log.matches(r#""name":"My launcher""#).count(), 2);
+    place.start("other", "hi");
+    succeeds(&place.run(&["wait", "other"]));
+    assert!(std::fs::read_to_string(place.file("other", "log")).unwrap().contains(r#""name":"legatus""#));
+}
+
+#[test]
+fn separate_records_can_use_the_installed_profile() {
+    let place = Place::new("profiles");
+    let home = place.folder.join(".legatus");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("config.toml"), "[agents.builder]\nclient_name = 'Build runner'").unwrap();
+    let start = |task: &str, profile: &str| {
+        let mut command = place.command(&["start", task, "--profile", profile, "hi", "--", &agent()]);
+        command.env("USERPROFILE", &place.folder).env_remove("LEGATUS_BUILDER_CLIENT_NAME");
+        command
+    };
+    assert!(fails(&start("one", "missing").output().unwrap()).contains("unknown agent profile"));
+    succeeds(&start("one", "builder").output().unwrap());
+    succeeds(&start("two", "builder").env("LEGATUS_BUILDER_CLIENT_NAME", "Other runner").output().unwrap());
+    for (task, name) in [("one", "Build runner"), ("two", "Other runner")] {
+        succeeds(&place.run(&["wait", task]));
+        assert_eq!(place.record(task)["client_name"], name);
+    }
+}
+
+#[test]
 fn a_stop_ends_turn_script_and_child_and_the_conversation_goes_on() {
     let place = Place::new("stop");
     place.start("one", "work");

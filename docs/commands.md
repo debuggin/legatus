@@ -23,6 +23,7 @@ What stands behind `--` is the command that starts the agent, with whatever it t
 name and the first words you can say more, in any order:
 
 - `--session ID` goes on with a conversation that the agent had earlier, instead of a new one.
+- `--profile NAME` selects the client name this agent sees during ACP initialization. The default is `legatus`.
 - `--set OPTION=VALUE` sets something that the agent offers over ACP, such as its model. You can give the value or the name that
   the agent shows for it, in small or capital letters. The option's own name has to be written as the agent writes it.
   Afterwards Legatus looks at what the agent says the option is. If that isn't what you wanted, nothing is started. An option
@@ -36,6 +37,19 @@ there.
 
 As long as an agent is at work on a task, a second `start` with that name is refused. Afterwards you can use the name again. The
 new agent then takes the place of the old one, whose conversation is still in the agent's own store.
+
+### ACP client names
+
+If your hooks distinguish launchers by name, put a profile in `~/.legatus/config.toml`. When
+`LEGATUS_HOME/config.toml` exists it takes precedence for profiles.
+
+```toml
+[agents.worker]
+client_name = "Build runner"
+```
+
+Use `legatus start build-fix --profile worker "Check the build" -- agy acp`. The environment variable
+`LEGATUS_WORKER_CLIENT_NAME` overrides the setting. Legatus keeps the chosen name for subsequent turns of this task.
 
 ## Chat providers
 
@@ -142,8 +156,9 @@ discounts. The estimate covers token charges at flat rates. Check your provider'
 legatus say build-fix "The compiler was updated yesterday, look there first."
 ```
 
-If the agent is at work, it gets the words at once, and you read `build-fix: it has the words`. What it makes of them, and
-whether it puts down what it is doing, is up to the agent.
+If the agent advertises steering, `say` waits for it to accept the words into the running turn. A refusal fails the
+command. If the turn has just ended, the agent can ask for a new prompt. For other agents, Legatus sends a separate
+prompt immediately. When the agent reads that prompt depends on the agent.
 
 If it has ended, it is started again, in the same conversation, and you read
 `build-fix: it had ended and works again, session ...`. You don't need to know which of the two it is.

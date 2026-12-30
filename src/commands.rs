@@ -29,12 +29,16 @@ impl Holder {
     }
 
     /// Whether the agent has the words. If not, the holder is ending.
-    fn say(&mut self, words: &str, files: Option<&str>) -> bool {
+    fn say(&mut self, words: &str, files: Option<&str>) -> Result<bool> {
         let request = match files {
             Some(files) => Request::SayFiles(words.into(), files.into()),
             None => Request::Say(words.into()),
         };
-        self.ask(&request) && matches!(BufReader::new(&self.pipe).read_line(&mut String::new()), Ok(1..))
+        let mut reply = String::new();
+        if !self.ask(&request) || !matches!(BufReader::new(&self.pipe).read_line(&mut reply), Ok(1..)) {
+            return Ok(false);
+        }
+        if reply == "\n" { Ok(true) } else { Err(reply.trim_end().into()) }
     }
 
     /// Lets go of the pipe first: as long as anybody holds an end of it, no next holder can serve its name.
@@ -82,6 +86,7 @@ fn again(place: &Place, kept: Record, words: Option<&str>, files: Option<&str>) 
         chat: kept.chat,
         task: place.task().into(),
         agent: kept.agent,
+        client_name: kept.client_name,
         folder: kept.folder,
         session: Some(kept.session),
         options: kept.options,
@@ -120,6 +125,7 @@ fn unknown(task: &str) -> String {
 /// What is said of an agent at its start and stays with it.
 #[derive(Default)]
 pub struct Settings<'a> {
+    pub profile: Option<&'a str>,
     pub files: Option<String>,
     pub chat: Option<crate::api::Chat>,
     pub session: Option<&'a str>,
@@ -140,6 +146,7 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
         chat: settings.chat,
         task: task.into(),
         agent: agent.iter().map(|part| (*part).to_owned()).collect(),
+        client_name: settings.profile.map(crate::api::client_name).transpose()?,
         folder: env::current_dir().map_err(|why| why.to_string())?,
         session: settings.session.map(Into::into),
         options: settings.options,
@@ -165,7 +172,7 @@ pub fn say(task: &str, parts: &[&str]) -> Result<()> {
     };
     loop {
         if let Some(mut holder) = Holder::join(&place)? {
-            if holder.say(&words, files.as_deref()) {
+            if holder.say(&words, files.as_deref())? {
                 return print(&format!("{task}: it has the words"));
             }
             holder.until_gone()?;

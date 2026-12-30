@@ -14,7 +14,16 @@ use crate::{Result, record};
 struct Config {
     #[serde(default)]
     private_words: Vec<String>,
+    #[serde(default)]
     providers: HashMap<String, Settings>,
+    #[serde(default)]
+    agents: HashMap<String, Agent>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Agent {
+    client_name: String,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +61,10 @@ impl Config {
             Some(folder) => PathBuf::from(folder),
             None => record::home()?,
         };
+        Self::at(home)
+    }
+
+    fn at(home: PathBuf) -> Result<(PathBuf, String, Self)> {
         let file = home.join("config.toml");
         let text = fs::read_to_string(&file).map_err(|why| format!("{}: {why}", file.display()))?;
         let line = |at: usize| text.as_bytes()[..at].iter().filter(|&&b| b == b'\n').count() + 1;
@@ -69,6 +82,23 @@ impl Config {
         })?;
         Ok((home, text, config))
     }
+}
+
+/// Dispatchers can keep the records in a separate LEGATUS_HOME and still select a user profile.
+pub(crate) fn client_name(profile: &str) -> Result<String> {
+    let home = match env::var_os("LEGATUS_HOME").map(PathBuf::from) {
+        Some(folder) if folder.join("config.toml").exists() => folder,
+        _ => record::home()?,
+    };
+    let (home, _, mut config) = Config::at(home)?;
+    let agent =
+        config.agents.remove(profile).ok_or_else(|| format!("{}: unknown agent profile {profile}", home.join("config.toml").display()))?;
+    let variable = format!("LEGATUS_{}_CLIENT_NAME", profile.to_ascii_uppercase());
+    let name = env::var(&variable).unwrap_or(agent.client_name);
+    if name.trim().is_empty() {
+        return Err(format!("empty client name for {profile}"));
+    }
+    Ok(name)
 }
 
 pub(super) fn prices() -> Result<HashMap<String, HashMap<String, Rates>>> {

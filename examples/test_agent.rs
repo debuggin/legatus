@@ -30,7 +30,10 @@ use agent_client_protocol::v1::schema::{
     SetSessionConfigOptionResponse, StopReason, ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{Agent, Client, Error, Result, Stdio as Standard, on_receive_notification, on_receive_request};
+use agent_client_protocol::{
+    Agent, Client, Error, JsonRpcRequest, JsonRpcResponse, Result, Stdio as Standard, on_receive_notification, on_receive_request,
+};
+use serde::{Deserialize, Serialize};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, OpenProcess,
     PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute,
@@ -38,6 +41,18 @@ use windows_sys::Win32::System::Threading::{
 
 /// The turn that is open, with whether it can be cancelled.
 type Turn = Arc<Mutex<Option<(Responder<PromptResponse>, bool)>>>;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcRequest)]
+#[request(method = "_session/steering", response = Reply)]
+struct Steer {
+    #[serde(flatten)]
+    request: PromptRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonRpcResponse)]
+struct Reply {
+    outcome: String,
+}
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().collect();
@@ -138,7 +153,7 @@ impl Options {
 
 async fn speak(kind: String) -> Result<()> {
     let turn: Turn = Arc::default();
-    let (prompted, cancelled) = (turn.clone(), turn);
+    let (prompted, steering, cancelled) = (turn.clone(), turn.clone(), turn);
     let closed = Arc::new(Mutex::new(None));
     let closing = closed.clone();
     let options = Arc::new(Mutex::new(Options { model: "small".into(), fast: false }));
@@ -153,7 +168,11 @@ async fn speak(kind: String) -> Result<()> {
                     able = able.resume(SessionResumeCapabilities::new()).close(SessionCloseCapabilities::new());
                 }
                 let able = AgentCapabilities::new().session_capabilities(able).load_session(kind == "loads");
-                responder.respond(InitializeResponse::new(asked.protocol_version).agent_capabilities(able))
+                let mut response = InitializeResponse::new(asked.protocol_version).agent_capabilities(able);
+                if kind == "steer" {
+                    response.meta = Some([("steering".into(), serde_json::json!({"supported":true}))].into_iter().collect());
+                }
+                responder.respond(response)
             },
             on_receive_request!(),
         )
@@ -206,6 +225,29 @@ async fn speak(kind: String) -> Result<()> {
                     println!("this is no ACP\n\n{{\"nor\": \"this\"}}\n[1, 2]");
                 }
                 prompt(&asked, responder, &client, &prompted, &options)
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |Steer { request }: Steer, responder, client| {
+                let [ContentBlock::Text(text)] = &request.prompt[..] else { return responder.respond_with_error(Error::invalid_params()) };
+                assert_eq!(request.meta.unwrap()["steering"]["idleBehavior"], "promptRequired");
+                let mut open = steering.lock().unwrap();
+                let outcome = match text.text.as_str() {
+                    "reject" => "failed",
+                    "error" => return responder.respond_with_error(Error::invalid_params()),
+                    "idle" => {
+                        end(&request.session_id, open.take().unwrap().0, StopReason::EndTurn)?;
+                        "promptRequired"
+                    }
+                    "enough" => {
+                        say(&client, &request.session_id, "steered")?;
+                        end(&request.session_id, open.take().unwrap().0, StopReason::EndTurn)?;
+                        "injected"
+                    }
+                    _ => "injected",
+                };
+                responder.respond(Reply { outcome: outcome.into() })
             },
             on_receive_request!(),
         )
