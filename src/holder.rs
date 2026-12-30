@@ -1,6 +1,8 @@
 //! The holder: one process for each agent that works. It starts the agent, speaks with it over the agent's standard input and output, and
 //! serves the pipe on which the short commands join. It ends with the agent's turn, and takes along all that the agent started.
 
+mod codex;
+
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -321,7 +323,11 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     let mut record = None;
     let gone = Arc::new(AtomicBool::new(false));
     let pipes = lines(input, output, log, tell.clone(), gone.clone());
-    let spoken = acp(pipes, held, tell, events, starter, &mut record).await;
+    let spoken = if codex::is_server(&order.agent) {
+        codex::converse(pipes, held, events, starter, &mut record).await
+    } else {
+        acp(pipes, held, tell, events, starter, &mut record).await
+    };
 
     // Who has closed its output has ended, or is about to, since its input is closed now as well.
     let status = if gone.load(Ordering::Relaxed) { Some((&mut end).await) } else { None };
@@ -590,7 +596,12 @@ async fn set_options(
 ) -> std::result::Result<(), Error> {
     let mut set = Vec::new();
     for (id, wanted) in wanted {
-        let option = offered.iter().find(|option| option.id.to_string() == *id);
+        let find = |name: &str| offered.iter().find(|option| option.id.to_string() == name);
+        let option = match id.as_str() {
+            "effort" => ["effort", "reasoning_effort", "thought_level"].into_iter().find_map(find),
+            _ => find(id),
+        };
+        let id = option.map(|option| option.id.to_string()).unwrap_or_else(|| id.clone());
         let (value, sent) = match option.map(|option| &option.kind) {
             Some(SessionConfigKind::Select(select)) => {
                 let value = value_of(select, wanted);
@@ -598,17 +609,17 @@ async fn set_options(
                 (value, sent)
             }
             Some(SessionConfigKind::Boolean(_)) if let Ok(on) = wanted.parse() => (wanted.clone(), SessionConfigOptionValue::boolean(on)),
-            _ => return Err(not_taken(id, wanted, &offered, None)),
+            _ => return Err(not_taken(&id, wanted, &offered, None)),
         };
         let request = SetSessionConfigOptionRequest::new(session.clone(), SessionConfigId::new(id.as_str()), sent);
         offered = match agent.send_request(request).block_task().await {
             Ok(set) => set.config_options,
-            Err(why) => return Err(not_taken(id, wanted, &offered, Some(why))),
+            Err(why) => return Err(not_taken(&id, wanted, &offered, Some(why))),
         };
         set.push((id, value));
     }
     for (id, value) in set {
-        let is = offered.iter().find(|option| option.id.to_string() == *id).map(|option| match &option.kind {
+        let is = offered.iter().find(|option| option.id.to_string() == id).map(|option| match &option.kind {
             SessionConfigKind::Select(select) => select.current_value.to_string(),
             SessionConfigKind::Boolean(switch) => switch.current_value.to_string(),
             _ => "of a kind that legatus does not know".into(),

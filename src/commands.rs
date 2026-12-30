@@ -125,7 +125,7 @@ fn unknown(task: &str) -> String {
 /// What is said of an agent at its start and stays with it.
 #[derive(Default)]
 pub struct Settings<'a> {
-    pub profile: Option<&'a str>,
+    pub client_name: Option<&'a str>,
     pub files: Option<String>,
     pub chat: Option<crate::api::Chat>,
     pub session: Option<&'a str>,
@@ -146,7 +146,7 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
         chat: settings.chat,
         task: task.into(),
         agent: agent.iter().map(|part| (*part).to_owned()).collect(),
-        client_name: settings.profile.map(crate::api::client_name).transpose()?,
+        client_name: settings.client_name.map(Into::into),
         folder: env::current_dir().map_err(|why| why.to_string())?,
         session: settings.session.map(Into::into),
         options: settings.options,

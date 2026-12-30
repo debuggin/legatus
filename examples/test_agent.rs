@@ -146,6 +146,7 @@ impl Options {
         let models = [("small", "Small One"), ("large", "Large One")].map(|(model, name)| SessionConfigSelectOption::new(model, name));
         vec![
             SessionConfigOption::select("model", "Model", self.model.clone(), models.to_vec()),
+            SessionConfigOption::select("thought_level", "Thinking", "high", vec![SessionConfigSelectOption::new("high", "High")]),
             SessionConfigOption::boolean("fast", "Fast", self.fast),
         ]
     }
@@ -212,6 +213,7 @@ async fn speak(kind: String) -> Result<()> {
                         *options = Options { model: value.to_string(), fast: false };
                     }
                     ("fast", SessionConfigOptionValue::Boolean { value }) => options.fast = *value,
+                    ("thought_level", SessionConfigOptionValue::ValueId { value }) if value.to_string() == "high" => {}
                     _ => return responder.respond_with_error(Error::invalid_params()),
                 }
                 responder.respond(SetSessionConfigOptionResponse::new(options.all()))

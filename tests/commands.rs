@@ -58,11 +58,8 @@ fn idle_steering_starts_a_prompt_once() {
 #[test]
 fn the_selected_client_name_stays_with_its_agent() {
     let place = Place::new("client");
-    let config = place.file("config", "toml");
-    std::fs::write(&config, "[agents.worker]\nclient_name = 'My launcher'").unwrap();
-    succeeds(&place.run(&["start", "one", "--profile", "worker", "hi", "--", &agent()]));
+    succeeds(&place.run(&["start", "one", "--client-name", "My launcher", "hi", "--", &agent()]));
     assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard hi");
-    std::fs::remove_file(config).unwrap();
     succeeds(&place.run(&["say", "one", "again"]));
     succeeds(&place.run(&["wait", "one"]));
     let log = std::fs::read_to_string(place.file("one", "log")).unwrap();
@@ -73,23 +70,11 @@ fn the_selected_client_name_stays_with_its_agent() {
 }
 
 #[test]
-fn separate_records_can_use_the_installed_profile() {
-    let place = Place::new("profiles");
-    let home = place.folder.join(".legatus");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::write(home.join("config.toml"), "[agents.builder]\nclient_name = 'Build runner'").unwrap();
-    let start = |task: &str, profile: &str| {
-        let mut command = place.command(&["start", task, "--profile", profile, "hi", "--", &agent()]);
-        command.env("USERPROFILE", &place.folder).env_remove("LEGATUS_BUILDER_CLIENT_NAME");
-        command
-    };
-    assert!(fails(&start("one", "missing").output().unwrap()).contains("unknown agent profile"));
-    succeeds(&start("one", "builder").output().unwrap());
-    succeeds(&start("two", "builder").env("LEGATUS_BUILDER_CLIENT_NAME", "Other runner").output().unwrap());
-    for (task, name) in [("one", "Build runner"), ("two", "Other runner")] {
-        succeeds(&place.run(&["wait", task]));
-        assert_eq!(place.record(task)["client_name"], name);
-    }
+fn common_flags_use_the_agents_options() {
+    let place = Place::new("common");
+    succeeds(&place.run(&["start", "one", "--model", "Large One", "--effort", "High", "options", "--", &agent()]));
+    assert_eq!(succeeds(&place.run(&["wait", "one"])), "large false");
+    assert!(std::fs::read_to_string(place.file("one", "log")).unwrap().contains(r#""configId":"thought_level","value":"high""#));
 }
 
 #[test]

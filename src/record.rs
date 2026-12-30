@@ -1,5 +1,5 @@
 //! What is kept of an agent, in one folder for all: `<task>.json` says who it is and how its last turn ended, `<task>.log` holds what was
-//! said in ACP, line by line, and `<task>.err` what the agent and its holder wrote to standard error.
+//! said to and by the agent, line by line, and `<task>.err` what the agent and its holder wrote to standard error.
 
 use std::io::Write;
 use std::path::PathBuf;

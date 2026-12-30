@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.101"
 license = "Apache-2.0"
 publish = false
-description = "Starts, talks to, waits for and stops ACP agents and chat models"
+description = "Starts, talks to, waits for and stops Codex, ACP agents and chat models"
 
 [dependencies]
 agent-client-protocol = "5.10.0"

@@ -2,7 +2,6 @@
 pub mod batch;
 mod claude;
 mod config;
-pub(crate) use config::client_name;
 mod models;
 pub mod usage;
 

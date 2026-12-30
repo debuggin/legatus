@@ -1,4 +1,4 @@
-//! Four commands for ACP agents and chat APIs.
+//! Four commands for Codex, ACP agents and chat APIs.
 
 mod api;
 mod commands;
@@ -17,8 +17,10 @@ use commands::Settings;
 type Result<T> = std::result::Result<T, String>;
 
 const HELP: &str = "\
-legatus start TASK [--profile NAME] [--session ID] [--set OPTION=VALUE]... [--env NAME=VALUE]... WORDS -- AGENT [ARGUMENTS]
-    --profile selects the client name in [agents.NAME] in config.toml
+legatus start TASK [--client-name NAME] [--session ID] [--model ID] [--effort LEVEL] [--env NAME=VALUE]... WORDS -- codex app-server
+    starts Codex directly, using its own settings unless overridden. say steers a running turn
+legatus start TASK [--client-name NAME] [--session ID] [--model ID] [--effort LEVEL] [--set OPTION=VALUE]... [--env NAME=VALUE]... WORDS -- AGENT [ARGUMENTS]
+    --client-name sets the name sent to the agent at initialization
     starts the agent in this folder and gives it its first words, with --session in a conversation it had before, with --set after
     setting an option that it offers over ACP, such as model, to a value or to the name that it shows for one, and with --env in an
     environment that has this variable whenever the agent is taken up again; it is kept in a file, so name no key
@@ -53,8 +55,12 @@ fn main() -> ExitCode {
             let (mut rest, mut settings) = (rest, Settings::default());
             loop {
                 rest = match rest {
-                    ["--profile", name, more @ ..] => {
-                        settings.profile = Some(*name);
+                    ["--client-name", name, more @ ..] if !name.trim().is_empty() => {
+                        settings.client_name = Some(*name);
+                        more
+                    }
+                    [flag @ ("--model" | "--effort"), value, more @ ..] if !value.trim().is_empty() => {
+                        settings.options.push((flag[2..].into(), (*value).into()));
                         more
                     }
                     ["--session", id, more @ ..] => {
@@ -72,7 +78,7 @@ fn main() -> ExitCode {
             }
             match rest.iter().position(|word| *word == "--").map(|at| (&rest[..at], &rest[at + 1..])) {
                 Some((words @ [_, ..], agent @ [_, ..])) => commands::start(task, settings, &words.join(" "), agent),
-                None if settings.profile.is_none()
+                None if settings.client_name.is_none()
                     && settings.session.is_none()
                     && settings.options.is_empty()
                     && settings.environment.is_empty() =>
