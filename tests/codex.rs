@@ -8,6 +8,38 @@ use std::path::Path;
 use place::{Place, fails, succeeds, text};
 use serde_json::{Value, json};
 
+#[test]
+fn a_callback_admits_each_holder_before_its_prompt_and_sees_its_end() {
+    let place = server("codex-turn");
+    let agent = place.folder.join(place::exe("codex"));
+    let events = place.folder.join("events");
+    let agent = agent.to_str().unwrap();
+    let args = [
+        "start",
+        "one",
+        "--on-turn",
+        agent,
+        "--on-turn",
+        "observe",
+        "--on-turn",
+        events.to_str().unwrap(),
+        "work",
+        "--",
+        agent,
+        "app-server",
+    ];
+    fs::write(place.folder.join("deny"), "").unwrap();
+    assert!(fails(&place.run(&args)).contains("declined"));
+    assert!(!fs::read_to_string(place.file("one", "log")).unwrap().contains("turn/start"));
+    fs::remove_file(place.folder.join("deny")).unwrap();
+    succeeds(&place.run(&args));
+    succeeds(&place.run(&["reap"]));
+    succeeds(&place.run(&["stop", "one"]));
+    succeeds(&place.run(&["say", "one", "hello"]));
+    succeeds(&place.run(&["wait", "one"]));
+    assert_eq!(fs::read_to_string(events).unwrap(), "start one thread\nend one thread\n".repeat(3));
+}
+
 fn server(name: &str) -> Place {
     let place = Place::new(name);
     let example = Path::new(env!("CARGO_BIN_EXE_legatus")).with_file_name(place::exe("examples/test_codex"));

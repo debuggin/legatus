@@ -42,6 +42,7 @@ use crate::{Result, system};
 /// What a holder is started with, one line of JSON on its standard input.
 #[derive(Serialize, Deserialize)]
 pub struct Order {
+    pub on_turn: Vec<String>,
     pub chat: Option<crate::api::Chat>,
     pub task: String,
     pub agent: Vec<String>,
@@ -150,7 +151,9 @@ impl Held {
     fn begin(&self, session: String) -> io::Result<Record> {
         let order = &self.order;
         self.live.turn();
-        let record = Record {
+        let mut record = Record {
+            on_turn: order.on_turn.clone(),
+            end_pending: !order.on_turn.is_empty(),
             recent: Some(self.live.snapshot()),
             chat: None,
             agent: order.agent.clone(),
@@ -160,12 +163,17 @@ impl Held {
             options: order.options.clone(),
             environment: order.environment.clone(),
             holder: std::process::id(),
-            open: true,
+            open: order.on_turn.is_empty(),
             ended: String::new(),
             words: String::new(),
             notes: Vec::new(),
         };
         self.place.write(&record)?;
+        if record.end_pending {
+            record.notify("start", self.place.task())?;
+            record.open = true;
+            self.place.write(&record)?;
+        }
         Ok(record)
     }
 }
@@ -177,7 +185,11 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
         _ => format!("its pipe could not be made: {why}"),
     })?;
     // From here on the task is this holder's alone.
-    let previous = place.read()?;
+    let mut previous = place.read()?;
+    if let Some(old) = previous.as_mut().filter(|old| old.end_pending) {
+        system::end_family(None, &place.mark()).map_err(|why| why.to_string())?;
+        place.finish(old)?;
+    }
     if previous.as_ref().is_some_and(Record::pending_batch) {
         return Err("this batch still needs wait to collect its results".into());
     }
@@ -239,6 +251,11 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
         system::end_family(Some(job), &held.mark).map_err(|why| format!("something the agent started may still run: {why}"))?;
     }
     guard.dismiss();
+    if !held.order.on_turn.is_empty()
+        && let Some(mut record) = held.place.read()?
+    {
+        held.place.finish(&mut record)?;
+    }
     done
 }
 
@@ -324,8 +341,18 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     let mut command = system::agent(&order.agent[0], &order.environment);
     command.args(&order.agent[1..]).stdin(Stdio::piped()).stdout(Stdio::piped());
     let claude = claude::is_cli(&order.agent);
+    let mut record = None;
     if claude {
         claude::configure(&mut command, order)?;
+        // Claude only announces its id after the prompt. Choose it up front when the caller needs it.
+        if !order.on_turn.is_empty() {
+            let session = order.session.clone().unwrap_or_else(|| {
+                let id = uuid::Uuid::new_v4().to_string();
+                command.arg("--session-id").arg(&id);
+                id
+            });
+            record = Some(held.begin(session).map_err(|why| why.to_string())?);
+        }
     }
     for (name, value) in &order.environment {
         if let Some(value) = value {
@@ -352,7 +379,6 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
         status
     });
 
-    let mut record = None;
     let (pipes, finish) = lines(input, output, log, tell.clone());
     let spoken = if claude {
         claude::converse(pipes, held, events, starter, &mut record).await
@@ -375,7 +401,7 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
         (_, Err(why)) => Some(why),
         (_, Ok(())) => None,
     };
-    let Some(mut record) = record else {
+    let Some(mut record) = record.filter(|_| !starter.0) else {
         let why = why.unwrap_or_else(|| "it had no conversation".into());
         return Err(format!("{why}; see {} and the file .err beside it", place.file("log").display()));
     };

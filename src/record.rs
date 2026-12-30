@@ -12,6 +12,10 @@ use crate::{Result, system};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_turn: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<crate::api::Chat>,
     /// The command that starts the agent.
@@ -51,6 +55,22 @@ pub struct Recent {
 }
 
 impl Record {
+    pub fn notify(&self, event: &str, task: &str) -> io::Result<()> {
+        let Some((program, args)) = self.on_turn.split_first() else { return Ok(()) };
+        let mut command = std::process::Command::new(program);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        let result = command.args(args).args([event, task, &self.session]).output()?;
+        if !result.status.success() {
+            return Err(io::Error::other(format!(
+                "{event} callback {}: {}",
+                result.status,
+                String::from_utf8_lossy(&result.stderr).trim()
+            )));
+        }
+        Ok(())
+    }
+
     pub fn recent(&self) -> Recent {
         self.recent.clone().unwrap_or_else(|| Recent { older: String::new(), latest: self.words.clone(), since: SystemTime::UNIX_EPOCH })
     }
@@ -63,6 +83,16 @@ pub struct Place {
 }
 
 impl Place {
+    /// Called with the task's pipe held, once nothing of the previous agent runs.
+    pub fn finish(&self, record: &mut Record) -> Result<()> {
+        if record.end_pending {
+            record.notify("end", self.task()).map_err(|why| why.to_string())?;
+            record.end_pending = false;
+            self.write(record).map_err(|why| why.to_string())?;
+        }
+        Ok(())
+    }
+
     pub fn of(task: &str) -> Result<Place> {
         let plain = |sign: char| sign.is_ascii_alphanumeric() || "._-".contains(sign);
         if !task.starts_with(|first: char| first.is_ascii_alphanumeric()) || !task.chars().all(plain) {

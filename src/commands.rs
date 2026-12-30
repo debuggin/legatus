@@ -87,6 +87,7 @@ fn again(place: &Place, kept: Record, words: Option<&str>, files: Option<&str>) 
         task: place.task().into(),
         agent: kept.agent,
         client_name: kept.client_name,
+        on_turn: kept.on_turn,
         folder: kept.folder,
         session: Some(kept.session),
         options: kept.options,
@@ -103,7 +104,7 @@ pub fn settle(place: &Place) -> Result<Option<Record>> {
         if let Some(holder) = Holder::join(place)? {
             holder.until_gone()?;
         }
-        let Some(kept) = place.read()?.filter(|kept| kept.open) else { return place.read() };
+        let Some(kept) = place.read()?.filter(|kept| kept.open || kept.end_pending) else { return place.read() };
         match again(place, kept, None, None) {
             Ok((_, holder)) => until_gone(&holder)?,
             Err(_) if Holder::join(place)?.is_some() => continue,
@@ -125,6 +126,7 @@ fn unknown(task: &str) -> String {
 /// What is said of an agent at its start and stays with it.
 #[derive(Default)]
 pub struct Settings<'a> {
+    pub on_turn: Vec<String>,
     pub client_name: Option<&'a str>,
     pub files: Option<String>,
     pub chat: Option<crate::api::Chat>,
@@ -147,6 +149,7 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
         task: task.into(),
         agent: agent.iter().map(|part| (*part).to_owned()).collect(),
         client_name: settings.client_name.map(Into::into),
+        on_turn: settings.on_turn,
         folder: env::current_dir().map_err(|why| why.to_string())?,
         session: settings.session.map(Into::into),
         options: settings.options,

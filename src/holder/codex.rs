@@ -130,6 +130,8 @@ pub(super) async fn converse(
         starter.report(Ok(session));
         return Ok(());
     };
+    let begin = || held.begin(session.clone()).map_err(|why| why.to_string());
+    let opening = (!held.order.on_turn.is_empty()).then(begin).transpose()?;
     // Codex can notify us before it answers the request. Keep those messages until we know the turn id.
     let mut pending = Vec::new();
     let started = server
@@ -140,7 +142,10 @@ pub(super) async fn converse(
         })
         .await?;
     let turn = started["turn"]["id"].as_str().ok_or("Codex gave no turn id")?;
-    let record = kept.insert(held.begin(session.clone()).map_err(|why| why.to_string())?);
+    let record = kept.insert(match opening {
+        Some(record) => record,
+        None => begin()?,
+    });
     let mut partial = None;
     for message in pending {
         notification(record, turn, &message, &held.live, &mut partial);

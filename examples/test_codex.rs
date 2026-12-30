@@ -20,6 +20,16 @@ fn complete(status: &str) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("observe") {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(std::env::args().nth(2).unwrap()).unwrap();
+        writeln!(file, "{}", std::env::args().skip(3).collect::<Vec<_>>().join(" ")).unwrap();
+        if std::env::args().nth(3).as_deref() == Some("start") && std::path::Path::new("deny").exists() {
+            eprintln!("declined");
+            std::process::exit(1);
+        }
+        return;
+    }
     assert_eq!(std::env::args().nth(1).as_deref(), Some("app-server"));
     let mut initialized = false;
     let mut thread = false;

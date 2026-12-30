@@ -23,6 +23,9 @@ legatus start TASK [--session ID] [--model ID] [--effort LEVEL] [--env NAME[=VAL
     starts codex app-server, claude or an ACP agent such as agy acp in this folder. --session resumes a conversation
     before WORDS, --client-name NAME sets the Codex or ACP client name and --set OPTION=VALUE sets an ACP option
     --env NAME=VALUE sets a variable and --env NAME removes it, also on resume. Values go on disk, so give no keys
+    --on-turn ARG (repeat for each word of a command) appends start|end TASK SESSION. A failed start withholds the prompt
+legatus reap
+    runs outstanding end callbacks of agents that have gone
 legatus start TASK WORDS --with PROVIDER [--model ID] [--effort LEVEL] [--ends-with TEXT] [FILE ...]
     asks a chat model from config.toml, appending the contents of each file (- reads standard input)
 legatus start TASK --batch FILE.jsonl --with PROVIDER [--model ID] [--effort LEVEL]
@@ -53,6 +56,7 @@ fn main() -> ExitCode {
     let done = match arguments[..] {
         ["hold"] => return holder::hold(),
         ["guard"] => return guard::guard(),
+        ["reap"] => guard::reap(),
         ["help"] => commands::print(HELP),
         ["--version"] => commands::print(concat!("legatus ", env!("CARGO_PKG_VERSION"))),
         ["start", task, ref rest @ ..] => {
@@ -63,6 +67,10 @@ fn main() -> ExitCode {
                     let (mut words, agent) = (&rest[..at], &rest[at + 1..]);
                     loop {
                         words = match words {
+                            ["--on-turn", arg, more @ ..] if !arg.is_empty() => {
+                                settings.on_turn.push((*arg).into());
+                                more
+                            }
                             ["--client-name", name, more @ ..] if !name.trim().is_empty() && !name.starts_with("--") => {
                                 settings.client_name = Some(*name);
                                 more

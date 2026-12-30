@@ -60,6 +60,30 @@ pub fn guard() -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Never queue behind a working holder. Re-read under the same exclusive name that a new holder takes.
+pub fn reap() -> crate::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|why| why.to_string())?;
+    let _enter = runtime.enter();
+    for entry in fs::read_dir(Place::folder()?).map_err(|why| why.to_string())? {
+        let name = entry.map_err(|why| why.to_string())?.file_name();
+        let Some(task) = name.to_str().and_then(|s| s.strip_suffix(".json").or_else(|| s.strip_suffix(".json.new"))) else { continue };
+        let Ok(place) = Place::of(task) else { continue };
+        if !matches!(place.read(), Ok(Some(r)) if r.end_pending) {
+            continue;
+        }
+        let _pipe = match system::Listener::bind(&place.name(), task) {
+            Ok(pipe) => pipe,
+            Err(why) if why.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(why) => return Err(why.to_string()),
+        };
+        if let Some(mut old) = place.read()?.filter(|old| old.end_pending) {
+            system::end_family(None, &place.mark()).map_err(|why| why.to_string())?;
+            place.finish(&mut old)?;
+        }
+    }
+    Ok(())
+}
+
 /// Ends every turn that was left open in this folder, one after the other.
 fn end_what_was_left() {
     let Ok(folder) = Place::folder() else { return };

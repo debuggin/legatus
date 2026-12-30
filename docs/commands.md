@@ -28,6 +28,16 @@ build-fix: it works, session 7c1fe0f2-88a5-4a4e-9a39-0c53a8a8a2a1
 ```
 
 The command after `--` starts the agent. The examples use shell syntax shared by PowerShell, Bash and Zsh.
+
+For a local agent, `--on-turn PROGRAM --on-turn ARG` before the prompt runs a command directly. Repeat the option for each
+argument. Legatus appends `start TASK SESSION` before giving the agent its first words and `end TASK SESSION` after its
+processes have gone. A nonzero start withholds the words and reports standard error. A resumed holder uses the same
+command. A message to a running holder does not start another one.
+
+Use absolute paths. The command and its arguments stay in the record, so keep credentials out of them. Make end safe to
+repeat, including after an interrupted or refused start. The record keeps `end_pending` until end succeeds. After a power
+loss, `legatus reap` runs outstanding ends in this LEGATUS_HOME, skipping busy holders. A new holder of the same name
+also finishes the previous end before starting. Errors go to the task's .err file or the command's standard error.
 Use the agent's executable name on your `PATH` or a path from the folder where you start it.
 On Linux and macOS a program in the current folder needs its `./` prefix.
 

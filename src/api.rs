@@ -106,6 +106,8 @@ pub async fn run(
     };
     live.turn();
     let mut record = Record {
+        on_turn: vec![],
+        end_pending: false,
         recent: batch.is_none().then(|| live.snapshot()),
         client_name: None,
         agent: vec![],

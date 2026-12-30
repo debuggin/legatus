@@ -83,7 +83,11 @@ pub(super) async fn converse(
     let (opened, mut early) =
         super::while_opening(open(&mut pipes, &held.order), &mut events, true).await.ok_or("stopped before Claude Code had the words")?;
     let session = opened?;
-    let record = kept.insert(held.begin(session.clone()).map_err(|why| why.to_string())?);
+    let record = match kept {
+        Some(record) if record.session != session => return Err(format!("Claude Code opened another session: {session}")),
+        Some(record) => record,
+        None => kept.insert(held.begin(session.clone()).map_err(|why| why.to_string())?),
+    };
     starter.report(Ok(session));
     let mut background = false;
     let mut answered = false;

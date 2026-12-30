@@ -20,6 +20,7 @@ sse-stream = "0.2.6"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
