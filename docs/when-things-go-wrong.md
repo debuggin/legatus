@@ -6,11 +6,14 @@ what you see.
 ## The agent doesn't start
 
 `start` returns 1 and says why. The program may not be there (`program not found`). It may not be signed in, which you can only
-do with the agent's own program, because Legatus never signs in for you. Or it doesn't speak ACP with the arguments you gave it.
+do with the agent's own program, because Legatus never signs in for you. Or it doesn't speak the expected protocol with the arguments you gave it.
 Then its log has what it said instead.
 
-For Codex or Claude Code, check that `node` is on your `PATH` and the adapter path is right for the folder where you
-ran `start`. Check that `CODEX_PATH` or `CLAUDE_CODE_EXECUTABLE` points to the agent itself. For Antigravity,
+For Codex, run `codex --version` in the same shell and check that you gave `-- codex app-server` after the prompt.
+If Codex reports a different model or effort, check the choices in its CLI or omit `--model` and `--effort` to use its defaults.
+
+For Claude Code, check that `node` is on your `PATH` and the adapter path is right for the folder where you
+ran `start`. Check that `CLAUDE_CODE_EXECUTABLE` points to the agent itself. For Antigravity,
 check that you gave `agy` the `acp` argument. See the [three working examples](../README.md#run-codex-claude-code-or-antigravity).
 
 If `start` doesn't come back at all, the agent hasn't answered yet. Some take a while the first time. If you don't want to wait

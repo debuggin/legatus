@@ -1,27 +1,31 @@
 # How it works
 
-An agent that speaks ACP does so over its standard input and output, and somebody has to hold those open for as long as it
+Legatus talks to Codex and ACP agents over standard input and output, and somebody has to hold those open for as long as the agent
 works. Your shell can't, because you want it back. So Legatus leaves two small processes behind for each agent, and the commands
 are only visitors.
 
 ```mermaid
 flowchart LR
     you["start, say, wait, stop"] -- named pipe --> holder
-    holder -- ACP --> agent
+    holder -- Codex app-server or ACP --> agent
     agent --> scripts["whatever it starts"]
     guard -. watches .-> holder
 ```
 
 ## The holder
 
-The holder starts the command after `--`, speaks ACP with it and writes the log. For Antigravity it talks directly to
-`agy acp`. For Codex and Claude Code it talks to the adapter, which in turn runs the agent.
+The holder starts the command after `--` and writes the log. It talks directly to `codex app-server` or
+`agy acp`. For Claude Code it talks to the ACP adapter, which in turn runs the agent.
 The commands join the holder on a named pipe that only your user on
 this machine can open. The name of the pipe comes from the task and its folder, and Windows gives a name out once, so there is
 never more than one holder for a task, however many shells try at the same time.
 
-When the agent advertises `_meta.steering.supported`, the holder sends mid-turn words with
-[`_session/steering`](https://github.com/agentclientprotocol/codex-acp/blob/main/docs/steering.md).
+With Codex, the holder opens a thread with `thread/start` or takes up an existing one with `thread/resume`.
+It checks the requested model and effort before sending `turn/start`. The reply gives it the turn ID to use
+for `turn/steer` when you say more and `turn/interrupt` when you stop it. The holder keeps the last agent message
+from `item/completed`. Even after an interrupt, it waits for `turn/completed` before closing the server's input.
+
+When an ACP agent advertises `_meta.steering.supported`, the holder sends mid-turn words with `_session/steering`.
 An `injected` reply acknowledges the words. The original prompt still owns the answer. The holder asks for
 `idleBehavior: promptRequired` so that if the agent has gone idle, the holder can send the words once as a regular
 prompt after the previous prompt returns. Other agents receive a regular prompt for every message.
@@ -81,7 +85,8 @@ output open, and the holder would go on listening to somebody who isn't there an
 
 A holder that is killed can't tidy up any more. That is the guard's work. All it does is wait for the end of the holder. If the
 holder didn't get to finish, the guard ends whatever carries the mark, and then has the open turn closed: a new holder takes up
-the conversation, cancels the turn, says nothing else, and ends.
+the conversation, cancels any remaining turn, says nothing else, and ends. With Codex, the turn ended with
+the old server, so there is nothing to interrupt on the new one.
 
 If the guard is gone as well, because the power went, the turn stays open until the next visitor. Every command that finds an
 open turn without a holder closes it first, or sees it closed by whoever was quicker. And every guard, when it begins, looks

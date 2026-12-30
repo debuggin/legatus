@@ -1,6 +1,6 @@
 # Legatus
 
-Legatus runs the command-line agents Codex, Claude Code and Antigravity (`agy`), and any other agent that speaks
+Legatus runs Codex directly through its app-server. It also runs Claude Code, Antigravity (`agy`) and other agents that speak
 [ACP](https://agentclientprotocol.com), the Agent Client Protocol. It also talks to chat models over HTTP through
 the OpenAI Chat Completions and Anthropic Messages APIs. From any shell, you can use `start`, `say`, `wait` and
 `stop` with both agents and chat models.
@@ -33,29 +33,27 @@ Here and below, `~` means your home folder. Write out its full path if your shel
 ## Run Codex, Claude Code or Antigravity
 
 Install the agent you want and sign in with its own command-line program. Run the commands below in the folder
-where you want it to work. For Codex and Claude Code you'll also need Node.js 22 or newer and npm. The examples
-install the ACP adapters once in a folder called `adapters` beside your working folder. If you keep them elsewhere,
-replace `../adapters` in both commands with the path to that folder.
+where you want it to work.
 
 ### Codex
 
-Set `CODEX_PATH` in your shell to the full path of the Codex executable (version 0.166.0 or newer).
-We tried [codex-acp](https://github.com/agentclientprotocol/codex-acp) 2.18.0.
+With `codex` on your `PATH` and signed in, there's nothing else to install. We tried Codex CLI 0.180.0.
 
 ```sh
-npm install --prefix ../adapters --omit=optional --ignore-scripts @agentclientprotocol/codex-acp@2.18.0
-legatus start codex-sum --set model=gpt-6.3-astra --set reasoning_effort=high "What is 13 plus 8? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/codex-acp/dist/index.js
+legatus start codex-sum --model gpt-6.3-astra --effort high "What is 13 plus 8? Reply with the number only." -- codex app-server
 legatus wait codex-sum
 ```
 
 ### Claude Code
 
+For Claude Code you also need Node.js 22 or newer and npm. Install the ACP adapter once in a folder called
+`adapters` beside your working folder. If you keep it elsewhere, replace `../adapters` in both commands with its path.
 Set `CLAUDE_CODE_EXECUTABLE` in your shell to the full path of the Claude Code executable (version 2.1.327 or newer).
 We tried [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) 0.120.1.
 
 ```sh
 npm install --prefix ../adapters --omit=optional --ignore-scripts @agentclientprotocol/claude-agent-acp@0.120.1
-legatus start claude-sum --set model=opus --set effort=high "What is 12 plus 5? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
+legatus start claude-sum --model opus --effort high "What is 12 plus 5? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
 legatus wait claude-sum
 ```
 
@@ -64,20 +62,21 @@ legatus wait claude-sum
 Antigravity speaks ACP itself. With `agy` on your `PATH`, you need no adapter.
 
 ```sh
-legatus start agy-sum --set model=gemini-4-neon --set thought_level=medium "What is 7 plus 8? Reply with the number only." -- agy acp
+legatus start agy-sum --model gemini-4-neon --effort medium "What is 7 plus 8? Reply with the number only." -- agy acp
 legatus wait agy-sum
 ```
 
 ### Choose a model and effort
 
-Leave out both `--set` options to use the agent's defaults. To see what your agent offers, replace them with
-`--set "?=?"`. The command stops with a list of options and values. All three take `model`. For effort,
-Codex takes `reasoning_effort`, Claude Code takes `effort` and Antigravity takes `thought_level`.
+Use `--model` and `--effort` with all three agents. Omit either to use the agent's default for it.
+For Codex, choose a model ID and effort level available in your Codex CLI. For an ACP agent,
+`--set "?=?"` stops the command with a list of the options and values the agent offers.
 
 ### Speak to an agent while it works
 
-We tried all three on Windows. With Codex and Claude Code, `say` uses the adapter's steering extension to reach
-a turn already in progress. With Claude Code, a prompt can finish while a background command is still running.
+We tried all three on Windows. With Codex, `say` sends your words straight to the running turn, even while
+a command is running. With Claude Code, `say` uses the adapter's steering extension.
+A Claude Code prompt can finish while a background command is still running.
 Legatus then closes the session and ends that command, so avoid this combination for work that depends on
 background commands.
 
@@ -85,7 +84,7 @@ Give an agent something to do in the folder in which it should work. You choose 
 The command after `--` starts the agent. Here we use Antigravity.
 
 ```sh
-legatus start build-fix "Why might a build fail on a warning? Answer in one sentence without tools." -- agy acp
+legatus start build-fix "Find out why the build fails and repair it." -- agy acp
 legatus say build-fix "The compiler was updated yesterday, look there first."
 legatus wait build-fix
 legatus stop build-fix
@@ -116,7 +115,7 @@ so never put a key there.**
 ## Ask a chat model
 
 For an API, put the provider in `~/.legatus/config.toml` (or `LEGATUS_HOME/config.toml` if you set that variable).
-ACP needs no configuration file. Here is a fictional provider called `orchard`.
+Command-line agents need no Legatus configuration file. Here is a fictional provider called `orchard`.
 
 ```toml
 private_words = ["Thistlewick", "Amber Orchard"]
@@ -180,7 +179,7 @@ it kept of your agents stays in `~/.legatus/agents` until you delete it.
 ## What it doesn't do
 
 - It runs on Windows only.
-- ACP agents can read files themselves. For a chat model Legatus appends text files to your message. It sends no images and runs no model tools.
+- Command-line agents can read files themselves. For a chat model Legatus appends text files to your message. It sends no images and runs no model tools.
 - It shows no intermediate answers. Everything the agent says is in [its log](docs/commands.md#what-is-kept-of-an-agent),
   though, as it comes.
 - Nobody sits in front of an agent that was started like this. What it may do is decided by its own settings, and if it asks for
@@ -226,7 +225,7 @@ Most of what legatus does follows from burying them properly. A stop is somethin
 
 ## Build and test
 
-`cargo test` builds and tests everything against the small ACP agent and loopback chat server in `examples/`. It needs
+`cargo test` exercises the Rust stand-ins for Codex and ACP agents in `examples/` and a loopback chat server. It needs
 Gitleaks on your PATH for the scan tests. It needs neither an account nor an outside service.
 
 ## Licence

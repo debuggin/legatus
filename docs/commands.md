@@ -9,7 +9,7 @@ all.
 ## start
 
 ```sh
-legatus start build-fix "Why might a build fail on a warning? Answer in one sentence without tools." -- agy acp
+legatus start build-fix "Find out why the build fails and repair it." -- agy acp
 ```
 
 This starts the agent in the folder you are in and gives it its first words. It comes back as soon as the agent has them, and
@@ -19,23 +19,25 @@ prints the agent's own name for the conversation:
 build-fix: it works, session 7c1fe0f2-88a5-4a4e-9a39-0c53a8a8a2a1
 ```
 
-What stands behind `--` is the command that starts the agent. Antigravity accepts `agy acp` directly. For Codex or
-Claude Code, start [the corresponding adapter](../README.md#run-codex-claude-code-or-antigravity) there instead.
-For example, with Claude Code set up as in the README, you can choose a model and effort like this.
+The command after `--` starts the agent. Use `codex app-server` for Codex or `agy acp` for Antigravity.
+For Claude Code, [set up its ACP adapter](../README.md#claude-code) first.
 
 ```sh
-legatus start claude-sum --set model=opus --set effort=high "What is 12 plus 5? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
+legatus start codex-sum --model gpt-6.3-astra --effort high "What is 13 plus 8? Reply with the number only." -- codex app-server
+legatus start claude-sum --model opus --effort high "What is 12 plus 5? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
 ```
 
 Between the name and the first words you can say more, in any order:
 
 - `--session ID` goes on with a conversation that the agent had earlier, instead of a new one.
-- `--profile NAME` selects the client name this agent sees during ACP initialization. The default is `legatus`.
+- `--model ID` and `--effort LEVEL` select the model and reasoning effort. Legatus checks both against the agent's reply.
+  For ACP, it recognizes the effort options `effort`, `reasoning_effort` and `thought_level`.
+- `--client-name "Build runner"` tells the agent which client started it. The default is `legatus`.
+  Hooks can use this name to distinguish launchers. Legatus keeps it for later turns.
 - `--set OPTION=VALUE` sets something that the agent offers over ACP, such as its model. You can give the value or the name that
   the agent shows for it, in small or capital letters. The option's own name has to be written as the agent writes it.
   Afterwards Legatus looks at what the agent says the option is. If that isn't what you wanted, nothing is started. An option
   the agent doesn't have is a quick way to see all it offers. `--set "?=?"` ends with the list.
-  Codex calls its effort option `reasoning_effort`, as in `--set model=gpt-6.3-astra --set reasoning_effort=high`.
 - `--env NAME=VALUE` gives the agent a variable in its environment, for example `--env LOG_LEVEL=debug`.
 
 You can use `--set` and `--env` as often as you need, and both stay with the agent. Whenever it is taken up again, by whomever,
@@ -45,19 +47,6 @@ there.
 
 As long as an agent is at work on a task, a second `start` with that name is refused. Afterwards you can use the name again. The
 new agent then takes the place of the old one, whose conversation is still in the agent's own store.
-
-### ACP client names
-
-If your hooks distinguish launchers by name, put a profile in `~/.legatus/config.toml`. When
-`LEGATUS_HOME/config.toml` exists it takes precedence for profiles.
-
-```toml
-[agents.worker]
-client_name = "Build runner"
-```
-
-Put `--profile worker` just after `build-fix` in the [start example](#start). The environment variable
-`LEGATUS_WORKER_CLIENT_NAME` overrides the setting. Legatus keeps the chosen name for subsequent turns of this task.
 
 ## Chat providers
 
@@ -164,7 +153,7 @@ discounts. The estimate covers token charges at flat rates. Check your provider'
 legatus say build-fix "The compiler was updated yesterday, look there first."
 ```
 
-If the agent advertises steering, `say` waits for it to accept the words into the running turn. A refusal fails the
+With Codex or an ACP agent that advertises steering, `say` waits for it to accept the words into the running turn. A refusal fails the
 command. If the turn has just ended, the agent can ask for a new prompt. For other agents, Legatus sends a separate
 prompt immediately. When the agent reads that prompt depends on the agent.
 
@@ -207,7 +196,7 @@ Legatus keeps three files of each task in `~/.legatus/agents`, or in the folder 
 places know nothing of each other's agents, so with a folder of its own, a script can use any names it likes.
 
 `build-fix.json` says who the agent is, how its last turn ended and what its last words were. `build-fix.log` has every line of
-ACP that went to the agent (`>`) or came from it (`<`), with the time in milliseconds since 1970. `build-fix.err` has what the
+the Codex or ACP conversation that went to the agent (`>`) or came from it (`<`), with the time in milliseconds since 1970. `build-fix.err` has what the
 agent wrote to standard error, and what Legatus itself couldn't tell anybody. A new start under the same name begins the last
 two anew. When no agent is at work on a task, you can delete its files.
 
