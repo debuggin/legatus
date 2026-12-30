@@ -16,6 +16,8 @@ pub(super) struct Model {
     pub id: String,
     pub context_length: Option<u64>,
     pub context_window: Option<u64>,
+    pub max_input_tokens: Option<u64>,
+    pub max_tokens: Option<u64>,
     pub max_output_tokens: Option<u64>,
     pub max_completion_tokens: Option<u64>,
 }
@@ -23,6 +25,10 @@ pub(super) struct Model {
 #[derive(Serialize, Deserialize)]
 struct Models {
     data: Vec<Model>,
+    #[serde(default, skip_serializing)]
+    has_more: bool,
+    #[serde(skip_serializing)]
+    last_id: Option<String>,
 }
 
 fn cached(path: &Path) -> Option<Models> {
@@ -56,8 +62,18 @@ impl Api {
         let list = if let Some(list) = known {
             list
         } else {
-            let response = self.send(self.client.get(format!("{}/models", self.provider.url))).await?;
-            let list: Models = response.json().await.map_err(network)?;
+            let url = format!("{}/models", self.provider.url);
+            let response = self.send(self.client.get(&url)).await?;
+            let mut list: Models = response.json().await.map_err(network)?;
+            let mut cursors = std::collections::HashSet::new();
+            while self.provider.anthropic && list.has_more {
+                let after = list.last_id.take().filter(|id| cursors.insert(id.clone())).ok_or("invalid models cursor")?;
+                let response = self.send(self.client.get(&url).query(&[("after_id", after)])).await?;
+                let page: Models = response.json().await.map_err(network)?;
+                list.data.extend(page.data);
+                list.has_more = page.has_more;
+                list.last_id = page.last_id;
+            }
             if list.data.iter().any(|m| m.id.contains(&self.provider.key)) {
                 return Err("invalid model id".into());
             }

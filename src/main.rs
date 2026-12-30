@@ -21,7 +21,7 @@ legatus start TASK [--session ID] [--set OPTION=VALUE]... [--env NAME=VALUE]... 
     starts the agent in this folder and gives it its first words, with --session in a conversation it had before, with --set after
     setting an option that it offers over ACP, such as model, to a value or to the name that it shows for one, and with --env in an
     environment that has this variable whenever the agent is taken up again; it is kept in a file, so name no key
-legatus start TASK WORDS --with PROVIDER [--model ID] [--ends-with TEXT] [FILE ...]
+legatus start TASK WORDS --with PROVIDER [--model ID] [--effort LEVEL] [--ends-with TEXT] [FILE ...]
     asks a chat model from config.toml, appending the contents of each file (- reads standard input)
 legatus say TASK WORDS [--files FILE ...]
     says something to it, also while it works; one that has ended is taken up again in its conversation and folder
@@ -76,6 +76,10 @@ fn main() -> ExitCode {
                                 chat.model = Some((*model).into());
                                 more
                             }
+                            ["--effort", effort, more @ ..] if !effort.is_empty() => {
+                                chat.effort = Some((*effort).into());
+                                more
+                            }
                             ["--ends-with", end, more @ ..] if !end.is_empty() => {
                                 chat.ending = Some((*end).into());
                                 more
@@ -84,9 +88,10 @@ fn main() -> ExitCode {
                             _ => break,
                         };
                     }
-                    api::append(&rest[..at], files).and_then(|words| {
+                    api::files(files).and_then(|files| {
+                        settings.files = files;
                         settings.chat = Some(chat);
-                        commands::start(task, settings, &words, &[])
+                        commands::start(task, settings, &rest[..at].join(" "), &[])
                     })
                 }
                 _ => return misused(),

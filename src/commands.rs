@@ -29,8 +29,12 @@ impl Holder {
     }
 
     /// Whether the agent has the words. If not, the holder is ending.
-    fn say(&mut self, words: &str) -> bool {
-        self.ask(&Request::Say(words.to_owned())) && matches!(BufReader::new(&self.pipe).read_line(&mut String::new()), Ok(1..))
+    fn say(&mut self, words: &str, files: Option<&str>) -> bool {
+        let request = match files {
+            Some(files) => Request::SayFiles(words.into(), files.into()),
+            None => Request::Say(words.into()),
+        };
+        self.ask(&request) && matches!(BufReader::new(&self.pipe).read_line(&mut String::new()), Ok(1..))
     }
 
     /// Lets go of the pipe first: as long as anybody holds an end of it, no next holder can serve its name.
@@ -72,8 +76,9 @@ fn launch(place: &Place, order: &Order) -> Result<(String, OwnedHandle)> {
 }
 
 /// Takes up the conversation again, with the words or, without any, to end its open turn.
-fn again(place: &Place, kept: Record, words: Option<&str>) -> Result<(String, OwnedHandle)> {
+fn again(place: &Place, kept: Record, words: Option<&str>, files: Option<&str>) -> Result<(String, OwnedHandle)> {
     let order = Order {
+        files: files.map(Into::into),
         chat: kept.chat,
         task: place.task().into(),
         agent: kept.agent,
@@ -94,7 +99,7 @@ pub fn settle(place: &Place) -> Result<Option<Record>> {
             holder.until_gone()?;
         }
         let Some(kept) = place.read()?.filter(|kept| kept.open) else { return place.read() };
-        match again(place, kept, None) {
+        match again(place, kept, None, None) {
             Ok((_, holder)) => until_gone(&holder)?,
             Err(_) if Holder::join(place)?.is_some() => continue,
             Err(why) => eprintln!("{}: its open turn could not be ended: {why}", place.task()),
@@ -115,6 +120,7 @@ fn unknown(task: &str) -> String {
 /// What is said of an agent at its start and stays with it.
 #[derive(Default)]
 pub struct Settings<'a> {
+    pub files: Option<String>,
     pub chat: Option<crate::api::Chat>,
     pub session: Option<&'a str>,
     pub options: Vec<(String, String)>,
@@ -130,6 +136,7 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
         eprintln!("{task}: the conversation it had before keeps an open turn, and is forgotten here");
     }
     let order = Order {
+        files: settings.files,
         chat: settings.chat,
         task: task.into(),
         agent: agent.iter().map(|part| (*part).to_owned()).collect(),
@@ -145,22 +152,22 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
 
 pub fn say(task: &str, parts: &[&str]) -> Result<()> {
     let place = Place::of(task)?;
-    let words = &if let Some(at) = parts.iter().position(|part| *part == "--files")
+    let (words, files) = if let Some(at) = parts.iter().position(|part| *part == "--files")
         && place.read()?.is_some_and(|record| record.chat.is_some())
     {
-        crate::api::append(&parts[..at], &parts[at + 1..])?
+        (parts[..at].join(" "), crate::api::files(&parts[at + 1..])?)
     } else {
-        parts.join(" ")
+        (parts.join(" "), None)
     };
     loop {
         if let Some(mut holder) = Holder::join(&place)? {
-            if holder.say(words) {
+            if holder.say(&words, files.as_deref()) {
                 return print(&format!("{task}: it has the words"));
             }
             holder.until_gone()?;
         }
         let kept = place.read()?.ok_or_else(|| unknown(task))?;
-        match again(&place, kept, Some(words)) {
+        match again(&place, kept, Some(&words), files.as_deref()) {
             Ok((session, _)) => return print(&format!("{task}: it had ended and works again, session {session}")),
             // Somebody else has just taken it up again, and that one gets the words.
             Err(_) if Holder::join(&place)?.is_some() => {}

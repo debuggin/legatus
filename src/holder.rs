@@ -46,6 +46,7 @@ pub struct Order {
     pub environment: Vec<(String, String)>,
     /// Without words the conversation is taken up only to end the turn that is still open in it.
     pub words: Option<String>,
+    pub files: Option<String>,
 }
 
 /// What a holder answers to its order, one line on its standard output: the conversation, once the agent has the words, or why there is none.
@@ -56,6 +57,7 @@ pub type Report = Result<String>;
 pub enum Request {
     Wait,
     Say(String),
+    SayFiles(String, String),
     /// Cancel the turn, and end when the agent has said that it is over.
     Stop,
     /// End without asking the agent.
@@ -68,7 +70,7 @@ pub(crate) enum Event {
     /// Something that whoever waits should know.
     Note(String),
     Answered(std::result::Result<PromptResponse, Error>),
-    Say(String, oneshot::Sender<()>),
+    Say(String, Option<String>, oneshot::Sender<()>),
     Stop,
 }
 
@@ -214,9 +216,14 @@ async fn answer(
                     }
                 }
             }
-            Ok(Request::Say(words)) => {
+            Ok(message @ (Request::Say(_) | Request::SayFiles(..))) => {
+                let (words, files) = match message {
+                    Request::Say(words) => (words, None),
+                    Request::SayFiles(words, files) => (words, Some(files)),
+                    _ => unreachable!(),
+                };
                 let (heard, hears) = oneshot::channel();
-                let _ = tell.send(Event::Say(words, heard));
+                let _ = tell.send(Event::Say(words, files, heard));
                 // Without an answer the words did not arrive; the command sees that by the holder's end.
                 if hears.await.is_ok() && pipe.write_all(b"\n").await.is_err() {
                     return;
@@ -420,7 +427,7 @@ async fn converse(
             Event::Note(note) => record.notes.push(note),
             // After a stop they would begin a new turn. Whoever says them sees that the holder ends, and takes the agent up again.
             Event::Say(..) if stopping => {}
-            Event::Say(words, heard) => {
+            Event::Say(words, _, heard) => {
                 prompt(words)?;
                 unanswered += 1;
                 let _ = heard.send(());

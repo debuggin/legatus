@@ -1,4 +1,5 @@
 //! An API conversation belongs to the local task. Each request carries the earlier turns.
+mod claude;
 mod config;
 mod models;
 
@@ -26,6 +27,7 @@ pub struct Chat {
     provider: String,
     pub model: Option<String>,
     pub ending: Option<String>,
+    pub effort: Option<String>,
     messages: Vec<Message>,
 }
 
@@ -33,18 +35,22 @@ pub struct Chat {
 struct Message {
     role: String,
     content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<String>,
 }
 
 impl Chat {
     pub fn new(provider: &str) -> Self {
-        Self { provider: provider.to_owned(), model: None, ending: None, messages: Vec::new() }
+        Self { provider: provider.to_owned(), model: None, ending: None, effort: None, messages: Vec::new() }
     }
 }
 
-pub fn append(words: &[&str], files: &[&str]) -> Result<String> {
-    let mut text = words.join(" ");
+pub fn files(files: &[&str]) -> Result<Option<String>> {
+    let mut text = String::new();
     for (index, &file) in files.iter().enumerate() {
-        text.push_str("\n\n");
+        if index != 0 {
+            text.push_str("\n\n");
+        }
         if file == "-" {
             io::stdin().read_to_string(&mut text).map_err(|why| format!("stdin: {why}"))?;
         } else {
@@ -52,7 +58,7 @@ pub fn append(words: &[&str], files: &[&str]) -> Result<String> {
             text.push_str(&fs::read_to_string(file).map_err(problem)?);
         }
     }
-    Ok(text)
+    Ok((!files.is_empty()).then_some(text))
 }
 
 pub async fn run(
@@ -77,9 +83,13 @@ pub async fn run(
     if chat.model.is_none() {
         chat.model.clone_from(&provider.model);
     }
-    if chat.messages.iter().any(|m| m.content.contains(&provider.key))
-        || [&chat.provider, chat.model.as_deref().unwrap_or_default(), chat.ending.as_deref().unwrap_or_default()]
-            .iter()
+    if chat.effort.is_none() {
+        chat.effort.clone_from(&provider.effort);
+    }
+    if chat.messages.iter().any(|m| m.contains(&provider.key))
+        || [Some(&chat.provider), chat.model.as_ref(), chat.ending.as_ref(), chat.effort.as_ref()]
+            .into_iter()
+            .flatten()
             .any(|value| value.contains(&provider.key))
     {
         return Err("the conversation contains the provider key".into());
@@ -122,19 +132,20 @@ pub async fn run(
     let save = |record: &Record| place.write(record).map_err(|why| format!("record: {why}"));
     save(&record)?;
     starter.report(Ok(record.session.clone()));
-    let mut pending = VecDeque::from([order.words.expect("a chat message")]);
-    while let Some(words) = pending.pop_front() {
+    let mut pending = VecDeque::from([(order.words.expect("a chat message"), order.files)]);
+    while let Some((words, files)) = pending.pop_front() {
+        let prompt = Message::user(words, files, api.provider.anthropic);
         let mut answer = Answer::default();
         record.ended.clear();
         let result = {
-            let request = api.ask(record.chat.as_mut().unwrap(), &words, &mut answer);
+            let request = api.ask(record.chat.as_mut().unwrap(), &prompt, &mut answer);
             tokio::pin!(request);
             loop {
                 tokio::select! {
                     _ = &mut ended => break Err("stopped with --now".into()),
                     event = events.recv() => match event {
-                        Some(Event::Say(words, heard)) => {
-                            pending.push_back(words);
+                        Some(Event::Say(words, files, heard)) => {
+                            pending.push_back((words,files));
                             let _ = heard.send(());
                         }
                         _ => break Err("cancelled".into()),
@@ -150,8 +161,8 @@ pub async fn run(
             api.log(json!({"answer":record.words,"finish_reason":answer.reason,"usage":answer.usage}))?;
         }
         if !record.words.is_empty() {
-            chat.messages.push(Message { role: "user".into(), content: words });
-            chat.messages.push(Message { role: "assistant".into(), content: record.words.clone() });
+            chat.messages.push(prompt);
+            chat.messages.push(Message { role: "assistant".into(), content: record.words.clone(), files: None });
         }
         let ending = chat.ending.take();
         let result = result.and_then(|()| complete(answer.reason.as_deref().unwrap_or("missing"), &record.words, ending.as_deref()));
@@ -185,7 +196,11 @@ impl Api {
     }
 
     async fn send(&mut self, request: RequestBuilder) -> Result<Response> {
-        let request = request.bearer_auth(&self.provider.key);
+        let request = if self.provider.anthropic {
+            request.header("x-api-key", &self.provider.key).header("anthropic-version", anthropic::Client::API_VERSION)
+        } else {
+            request.bearer_auth(&self.provider.key)
+        };
         // Retry-After is measured in seconds. Start with one unit and double only this request's delay.
         let mut delay = Duration::from_secs(1);
         loop {
@@ -215,14 +230,13 @@ impl Api {
         }
     }
 
-    async fn ask(&mut self, chat: &mut Chat, words: &str, answer: &mut Answer) -> Result<()> {
-        if words.contains(&self.provider.key) {
+    async fn ask(&mut self, chat: &mut Chat, prompt: &Message, answer: &mut Answer) -> Result<()> {
+        if prompt.contains(&self.provider.key) {
             return Err("message contains the provider key".into());
         }
-        let prompt = Message { role: "user".into(), content: words.into() };
-        let messages: Vec<_> = chat.messages.iter().chain([&prompt]).collect();
+        let messages: Vec<_> = chat.messages.iter().chain([prompt]).collect();
         if let Some(words) = &self.provider.private_words {
-            let text = messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+            let text = messages.iter().flat_map(|m| m.files.iter().chain([&m.content])).map(String::as_str).collect::<Vec<_>>().join("\n");
             scan::check(words, &text).await?;
         }
 
@@ -232,16 +246,55 @@ impl Api {
             return Err("invalid model id".into());
         }
         chat.model = Some(id.into());
-        let mut body = json!({"model":id,"messages":messages,"stream":true,"stream_options":{"include_usage":true}});
-        let context = model.context_length.or(model.context_window);
-        let maximum = model.max_output_tokens.or(model.max_completion_tokens);
-        if let Some(max) = maximum {
-            let field = if model.max_output_tokens.is_some() { "max_tokens" } else { "max_completion_tokens" };
+        let mut body = model.params(&messages, chat.effort.as_deref(), self.provider.anthropic)?;
+        body["stream"] = true.into();
+        let path = if self.provider.anthropic {
+            "messages"
+        } else {
+            body["stream_options"] = json!({"include_usage":true});
+            "chat/completions"
+        };
+        let context = model.context_length.or(model.context_window).or(model.max_input_tokens);
+        let maximum = model.maximum();
+        self.log(json!({"model":id,"context_length":context,"max_tokens":maximum,"prompt":prompt}))?;
+        let response = self.send(self.client.post(format!("{}/{path}", self.provider.url)).json(&body)).await?;
+        answer.read(response, self.provider.anthropic).await
+    }
+}
+
+impl Message {
+    fn user(mut content: String, files: Option<String>, anthropic: bool) -> Self {
+        let mut files = files;
+        if !anthropic && let Some(text) = files.take() {
+            content.push_str("\n\n");
+            content.push_str(&text);
+        }
+        Self { role: "user".into(), content, files }
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.content.contains(key) || self.files.as_ref().is_some_and(|text| text.contains(key))
+    }
+}
+
+impl models::Model {
+    fn maximum(&self) -> Option<u64> {
+        self.max_tokens.or(self.max_output_tokens).or(self.max_completion_tokens)
+    }
+
+    fn params(&self, messages: &[&Message], effort: Option<&str>, anthropic: bool) -> Result<Value> {
+        if anthropic {
+            return claude::params(self, messages, effort);
+        }
+        let mut body = json!({"model":self.id,"messages":messages});
+        if let Some(level) = effort {
+            body["reasoning_effort"] = level.into();
+        }
+        if let Some(max) = self.maximum() {
+            let field = if self.max_output_tokens.is_some() || self.max_tokens.is_some() { "max_tokens" } else { "max_completion_tokens" };
             body[field] = max.into();
         }
-        self.log(json!({"model":id,"context_length":context,"max_tokens":maximum,"prompt":messages.last()}))?;
-        let response = self.send(self.client.post(format!("{}/chat/completions", self.provider.url)).json(&body)).await?;
-        answer.read(response).await
+        Ok(body)
     }
 }
 
@@ -253,28 +306,36 @@ struct Answer {
 }
 
 impl Answer {
-    async fn read(&mut self, response: Response) -> Result<()> {
+    async fn read(&mut self, response: Response, anthropic: bool) -> Result<()> {
         let kind = response.headers().get(CONTENT_TYPE).and_then(|h| h.to_str().ok()).unwrap_or_default();
         if !kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/event-stream") {
-            return self.accept(response.json().await.map_err(network)?);
+            return self.accept(response.json().await.map_err(network)?, anthropic);
         }
         let mut events = sse_stream::SseStream::from_bytes_stream(response.bytes_stream());
         while let Some(event) = events.next().await {
             let Some(data) = event.map_err(|_| "incomplete answer (stream interrupted)")?.data else { continue };
-            if data.trim() == "[DONE]" {
+            if !anthropic && data.trim() == "[DONE]" {
                 return Ok(());
             }
-            self.accept(serde_json::from_str(&data).map_err(|_| "incomplete answer (invalid stream event)")?)?;
+            let event: Value = serde_json::from_str(&data).map_err(|_| "incomplete answer (invalid stream event)")?;
+            if anthropic && event["type"] == "message_stop" {
+                return Ok(());
+            }
+            self.accept(event, anthropic)?;
         }
-        Err("incomplete answer (stream ended without [DONE])".into())
+        let end = if anthropic { "message_stop" } else { "[DONE]" };
+        Err(format!("incomplete answer (stream ended without {end})"))
     }
 
-    fn accept(&mut self, mut part: Value) -> Result<()> {
-        if !part["usage"].is_null() {
-            self.usage = part["usage"].take();
-        }
+    fn accept(&mut self, mut part: Value, anthropic: bool) -> Result<()> {
         if let Some(error) = part.get("error").filter(|error| !error.is_null()) {
             return Err(error["message"].as_str().or_else(|| error.as_str()).map(str::to_owned).unwrap_or_else(|| error.to_string()));
+        }
+        if anthropic {
+            return self.claude(part);
+        }
+        if !part["usage"].is_null() {
+            self.usage = part["usage"].take();
         }
         let choice = &part["choices"][0];
         if let Some(reason) = choice["finish_reason"].as_str() {
@@ -289,7 +350,7 @@ impl Answer {
 
 fn complete(reason: &str, answer: &str, ending: Option<&str>) -> Result<()> {
     let text = answer.trim();
-    if reason != "stop" || text.is_empty() {
+    if !matches!(reason, "stop" | "end_turn") || text.is_empty() {
         return Err(format!("incomplete answer (finish_reason={reason})"));
     }
     if ending.is_some_and(|last| !text.ends_with(last)) {

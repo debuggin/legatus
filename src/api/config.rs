@@ -24,6 +24,7 @@ struct Settings {
     key: Option<Key>,
     scan: Option<bool>,
     model: Option<String>,
+    effort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +34,8 @@ struct Key {
 }
 
 pub(super) struct Provider {
+    pub anthropic: bool,
+    pub effort: Option<String>,
     pub home: PathBuf,
     pub url: String,
     pub key: String,
@@ -78,7 +81,7 @@ impl Provider {
             }
             Ok(value.into_inner())
         };
-        required("KIND", settings.kind, |kind| kind == "openai")?;
+        let anthropic = required("KIND", settings.kind, |kind| matches!(kind, "openai" | "anthropic"))? == "anthropic";
         let url = required("URL", settings.url, |url| {
             reqwest::Url::parse(url).is_ok_and(|u| {
                 matches!(u.scheme(), "http" | "https")
@@ -112,7 +115,15 @@ impl Provider {
         } else {
             None
         };
-        Ok(Self { home, url: url.trim_end_matches('/').to_owned(), key, private_words, model: over("MODEL")?.or(settings.model) })
+        Ok(Self {
+            home,
+            url: url.trim_end_matches('/').to_owned(),
+            key,
+            private_words,
+            model: over("MODEL")?.or(settings.model),
+            anthropic,
+            effort: over("EFFORT")?.or(settings.effort),
+        })
     }
 
     pub fn redact(&self, text: &str) -> String {
