@@ -43,14 +43,13 @@ A *legatus* was an envoy of Rome, who carried words there and brought the answer
 Find your system and processor in the [release files](https://github.com/debuggin/legatus/releases/latest).
 Compare the SHA-256 hash of the download with its entry in `SHA256SUMS`.
 Extract the archive, open a shell in the extracted folder and run the install command below.
-If the release predates your platform, [build from source](#build-from-source).
+If the release has no archive for your platform, [build from source](#build-from-source).
 
 | System | Archive ending | Install |
 |---|---|---|
 | Windows x64 | `-windows-x64.zip` | `./legatus.exe install` |
 | Linux x64 | `-linux-x64.tar.gz` | `./legatus install` |
 | Linux arm64 | `-linux-arm64.tar.gz` | `./legatus install` |
-| macOS Apple silicon | `-macos-arm64.tar.gz` | `./legatus install` |
 | macOS Intel | `-macos-x64.tar.gz` | `./legatus install` |
 
 Linux releases are built on Ubuntu 24.04 with OpenSSL 3. Legatus uses `/proc` and
@@ -276,9 +275,10 @@ Gitleaks on your PATH for the scan tests. It needs neither an account nor an out
 
 The workflows for [Linux](https://github.com/debuggin/legatus/actions/workflows/linux.yml),
 [Windows](https://github.com/debuggin/legatus/actions/workflows/windows.yml) and
-[macOS](https://github.com/debuggin/legatus/actions/workflows/macos.yml) run the suite on all five platforms
-on each push to `main`. A fresh machine for each platform installs the archive, runs the installed program and removes it.
-Check the run for your commit for native results, including both Macs and Linux arm64.
+[macOS](https://github.com/debuggin/legatus/actions/workflows/macos.yml) run the suite on each push
+to `main`, on Windows x64, Linux x64 and arm64, and macOS on Intel. A fresh machine for each platform installs the archive,
+runs the installed program and removes it.
+Check the run for your commit for native results, including Linux arm64 and the Intel Mac.
 
 ## Licence
 

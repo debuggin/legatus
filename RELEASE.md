@@ -1,4 +1,4 @@
-Legatus now runs natively on Linux x64 and arm64 and on Macs with Apple silicon or Intel processors.
+Legatus now runs natively on Linux x64 and arm64 and on Macs with Intel processors.
 The same commands start, steer and stop agents on all three systems. Windows x64 keeps its existing
 installer and agent records.
 
