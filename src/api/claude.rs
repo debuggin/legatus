@@ -31,7 +31,7 @@ pub(super) fn params(model: &Model, messages: &[&Message], effort: Option<&str>)
     });
     let mut params = MessageCreateParams::new(model.id.as_str(), turns, maximum);
     if let Some(level) = effort {
-        params = params.output_config(OutputConfig::new().effort(EffortLevel::from(level)));
+        params = params.output_config(OutputConfig::new().effort(EffortLevel::from_raw(level)));
     }
     serde_json::to_value(params).map_err(|why| why.to_string())
 }
