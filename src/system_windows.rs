@@ -21,8 +21,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx,
-    SECURITY_IDENTIFICATION, SetFileInformationByHandle,
+    DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_RENAME_INFO, FileRenameInfoEx, SECURITY_IDENTIFICATION, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::JobObjects::{
@@ -50,13 +49,24 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
 
-/// Remove the directory entry now. Windows can keep the image mapped until this process exits.
+/// Windows refuses to delete a running image. Replace its directory entry with an empty file that goes when we close it.
 pub fn unlink_executable(path: &Path) -> io::Result<()> {
-    let file = OpenOptions::new().access_mode(DELETE).open(path)?;
-    let info = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS };
-    sure(unsafe {
-        SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfoEx, (&raw const info).cast(), size_of_val(&info) as u32)
-    })
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let file =
+        OpenOptions::new().create_new(true).write(true).access_mode(DELETE).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(temporary)?;
+    let name = wide(path);
+    let size = size_of::<FILE_RENAME_INFO>() + size_of_val(&name[..]);
+    let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
+    // WinBase.h. FileName is a variable-length tail in this aligned, zero-initialized buffer.
+    const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 1;
+    const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 2;
+    unsafe {
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        (*info).Anonymous.Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+        (*info).FileNameLength = ((name.len() - 1) * 2) as u32;
+        (&raw mut (*info).FileName).cast::<u16>().copy_from_nonoverlapping(name.as_ptr(), name.len());
+        sure(SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfoEx, info.cast(), size as u32))
+    }
 }
 
 /// The Windows job of one agent. This process alone has its handle, so Windows ends all that is in it when this process is gone, however it went.
