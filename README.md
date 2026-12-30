@@ -2,8 +2,8 @@
 
 Legatus runs the command-line agents Codex, Claude Code and Antigravity (`agy`), and any other agent that speaks
 [ACP](https://agentclientprotocol.com), the Agent Client Protocol. It also talks to chat models over HTTP through
-the OpenAI Chat Completions and Anthropic Messages APIs. You use the same four commands from any shell to talk to
-either kind of helper, `start`, `say`, `wait` and `stop`.
+the OpenAI Chat Completions and Anthropic Messages APIs. From any shell, you can use `start`, `say`, `wait` and
+`stop` with both agents and chat models.
 
 It is for you if you hand work to agents from scripts, or from another agent, and don't want to choose between waiting until
 an agent has gone the whole wrong way and killing it. You can add the sentence you forgot, you get its last words when it's
@@ -81,8 +81,8 @@ a turn already in progress. With Claude Code, a prompt can finish while a backgr
 Legatus then closes the session and ends that command, so avoid this combination for work that depends on
 background commands.
 
-Now give an agent something to do, in the folder in which it should work. `build-fix` is a name you choose, and what stands
-behind `--` is the command that starts the agent. Here that is Antigravity's:
+Give an agent something to do in the folder in which it should work. You choose the task name (`build-fix` here).
+The command after `--` starts the agent. Here we use Antigravity.
 
 ```sh
 legatus start build-fix "Why might a build fail on a warning? Answer in one sentence without tools." -- agy acp
@@ -90,6 +90,8 @@ legatus say build-fix "The compiler was updated yesterday, look there first."
 legatus wait build-fix
 legatus stop build-fix
 ```
+
+### Try it without an account
 
 If you have no agent at hand, or want to see Legatus work before you trust it with one, take the small agent from our tests.
 It needs no account and no model. The build above has put it beside the program. It leaves a few small files named `session-...`

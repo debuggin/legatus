@@ -21,6 +21,12 @@ build-fix: it works, session 7c1fe0f2-88a5-4a4e-9a39-0c53a8a8a2a1
 
 What stands behind `--` is the command that starts the agent. Antigravity accepts `agy acp` directly. For Codex or
 Claude Code, start [the corresponding adapter](../README.md#run-codex-claude-code-or-antigravity) there instead.
+For example, with Claude Code set up as in the README, you can choose a model and effort like this.
+
+```sh
+legatus start claude-sum --set model=opus --set effort=high "What is 12 plus 5? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
+```
+
 Between the name and the first words you can say more, in any order:
 
 - `--session ID` goes on with a conversation that the agent had earlier, instead of a new one.
@@ -29,8 +35,7 @@ Between the name and the first words you can say more, in any order:
   the agent shows for it, in small or capital letters. The option's own name has to be written as the agent writes it.
   Afterwards Legatus looks at what the agent says the option is. If that isn't what you wanted, nothing is started. An option
   the agent doesn't have is a quick way to see all it offers. `--set "?=?"` ends with the list.
-  For example, use `--set model=opus --set effort=high` with Claude Code or
-  `--set model=gpt-6.3-astra --set reasoning_effort=high` with Codex.
+  Codex calls its effort option `reasoning_effort`, as in `--set model=gpt-6.3-astra --set reasoning_effort=high`.
 - `--env NAME=VALUE` gives the agent a variable in its environment, for example `--env LOG_LEVEL=debug`.
 
 You can use `--set` and `--env` as often as you need, and both stay with the agent. Whenever it is taken up again, by whomever,
