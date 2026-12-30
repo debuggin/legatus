@@ -55,11 +55,11 @@ fn main() -> ExitCode {
             let (mut rest, mut settings) = (rest, Settings::default());
             loop {
                 rest = match rest {
-                    ["--client-name", name, more @ ..] if !name.trim().is_empty() => {
+                    ["--client-name", name, more @ ..] if !name.trim().is_empty() && !name.starts_with("--") => {
                         settings.client_name = Some(*name);
                         more
                     }
-                    [flag @ ("--model" | "--effort"), value, more @ ..] if !value.trim().is_empty() => {
+                    [flag @ ("--model" | "--effort"), value, more @ ..] if !value.trim().is_empty() && !value.starts_with("--") => {
                         settings.options.push((flag[2..].into(), (*value).into()));
                         more
                     }
@@ -73,6 +73,7 @@ fn main() -> ExitCode {
                         all.push((name.to_owned(), value.to_owned()));
                         more
                     }
+                    [flag, ..] if flag.starts_with("--") && *flag != "--batch" => return misused(),
                     _ => break,
                 }
             }

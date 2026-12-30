@@ -86,6 +86,10 @@ fn messages_and_receipts_can_arrive_either_side_of_the_turn_reply() {
 #[test]
 fn mismatches_and_errors_reach_the_right_command() {
     let place = server("codex-error");
+    for flag in ["--model", "--effort", "--client-name", "--unknown"] {
+        let output = place.run(&["start", "one", flag, "", "hello", "--", r".\codex.exe", "app-server"]);
+        assert_eq!(output.status.code(), Some(2));
+    }
     for (flag, value) in [("--model", "large"), ("--effort", "low")] {
         let why = fails(&place.run(&["start", "one", flag, value, "hello", "--", r".\codex.exe", "app-server"]));
         assert!(why.contains(value), "{why}");
