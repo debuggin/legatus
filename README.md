@@ -1,8 +1,9 @@
 # Legatus
 
-[![Linux tests on main](https://github.com/debuggin/legatus/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/linux.yml)
-[![Windows tests on main](https://github.com/debuggin/legatus/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/windows.yml)
-[![macOS tests on main](https://github.com/debuggin/legatus/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/macos.yml)
+[![Windows x64 tests on main](https://github.com/debuggin/legatus/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/windows.yml)
+[![Linux x64 tests on main](https://github.com/debuggin/legatus/actions/workflows/linux-x64.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/linux-x64.yml)
+[![Linux arm64 tests on main](https://github.com/debuggin/legatus/actions/workflows/linux-arm64.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/linux-arm64.yml)
+[![macOS Intel tests on main](https://github.com/debuggin/legatus/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/macos.yml)
 [![Release and its tests](https://github.com/debuggin/legatus/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/debuggin/legatus/actions/workflows/release.yml)
 [![Latest version](https://img.shields.io/github/v/release/debuggin/legatus)](https://github.com/debuggin/legatus/releases/latest)
 [![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/legatus)](LICENSE)
@@ -51,6 +52,8 @@ If the release has no archive for your platform, [build from source](#build-from
 | Linux x64 | `-linux-x64.tar.gz` | `./legatus install` |
 | Linux arm64 | `-linux-arm64.tar.gz` | `./legatus install` |
 | macOS Intel | `-macos-x64.tar.gz` | `./legatus install` |
+
+On a Mac with Apple silicon, [build Legatus from source](#build-from-source); we don't test it there.
 
 Linux releases are built on Ubuntu 24.04 with OpenSSL 3. Legatus uses `/proc` and
 process file descriptors (Linux 5.3 or later). On Linux and macOS, `uname -m`
@@ -273,12 +276,12 @@ Run `cargo build --locked --all-targets` followed by `cargo test --locked --all-
 The suite exercises the Rust stand-ins for Codex, Claude Code and ACP agents in `examples/` and a loopback chat server. It needs
 Gitleaks on your PATH for the scan tests. It needs neither an account nor an outside service.
 
-The workflows for [Linux](https://github.com/debuggin/legatus/actions/workflows/linux.yml),
-[Windows](https://github.com/debuggin/legatus/actions/workflows/windows.yml) and
-[macOS](https://github.com/debuggin/legatus/actions/workflows/macos.yml) run the suite on each push
-to `main`, on Windows x64, Linux x64 and arm64, and macOS on Intel. A fresh machine for each platform installs the archive,
-runs the installed program and removes it.
-Check the run for your commit for native results, including Linux arm64 and the Intel Mac.
+The workflows for [Windows x64](https://github.com/debuggin/legatus/actions/workflows/windows.yml),
+[Linux x64](https://github.com/debuggin/legatus/actions/workflows/linux-x64.yml),
+[Linux arm64](https://github.com/debuggin/legatus/actions/workflows/linux-arm64.yml) and
+[macOS on Intel](https://github.com/debuggin/legatus/actions/workflows/macos.yml) run the suite on each push
+to `main`. A fresh machine for each platform installs the archive, runs the installed program and removes it.
+Check the runs for your commit for native results.
 
 ## Licence
 
