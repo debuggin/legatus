@@ -55,6 +55,7 @@ jobs:
           name: legatus-${{ matrix.platform }}
           path: legatus-*-${{ matrix.platform }}.zip
           if-no-files-found: error
+          retention-days: 1
 
   install:
     needs: build
