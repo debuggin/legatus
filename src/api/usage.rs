@@ -1,14 +1,18 @@
 //! Keep counts apart from prompts. Reusing a task name replaces its log, not its usage.
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::Path;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Chat, config};
-use crate::{Result, commands, record::Place};
+use crate::{
+    Result, commands,
+    record::{Place, Record},
+};
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +41,52 @@ struct Ledger {
     model: String,
     batch: bool,
     months: BTreeMap<String, Counts>,
+}
+
+impl Ledger {
+    fn write(&self, file: &Path) -> Result<()> {
+        let failed = |why| format!("usage: {why}");
+        let new = file.with_extension("usage.new");
+        let mut out = fs::File::create(&new).map_err(failed)?;
+        out.write_all(&serde_json::to_vec(self).expect("counts are JSON")).and_then(|()| out.sync_all()).map_err(failed)?;
+        drop(out);
+        fs::rename(new, file).map_err(failed)
+    }
+
+    // Before usage files, the provider and model were in the record and counts in the timestamped log.
+    fn retained(place: &Place, record: &Record) -> Result<Option<Self>> {
+        let Some(chat) = &record.chat else { return Ok(None) };
+        let Some(model) = &chat.model else { return Ok(None) };
+        if chat.batch.is_some() || place.file(&format!("{}.usage", record.session)).exists() {
+            return Ok(None);
+        }
+        let mut ledger = Self { provider: chat.provider.clone(), model: model.clone(), batch: false, months: BTreeMap::new() };
+        let path = place.file("log");
+        let failed = |why| format!("{}: {why}", path.display());
+        let log = match fs::File::open(&path) {
+            Ok(log) => log,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failed(e)),
+        };
+        for line in BufReader::new(log).lines() {
+            let line = line.map_err(failed)?;
+            let Some((ms, data)) = line.split_once(' ') else { continue };
+            let Ok(entry) = serde_json::from_str::<Value>(data) else { continue };
+            if entry["usage"].is_null() {
+                continue;
+            }
+            let Some(when) = ms.parse().ok().and_then(|ms| Timestamp::from_millisecond(ms).ok()) else { continue };
+            ledger.months.entry(when.strftime("%Y-%m").to_string()).or_default().add(&Counts::from_server(&entry["usage"]));
+        }
+        Ok((!ledger.months.is_empty()).then_some(ledger))
+    }
+}
+
+pub fn preserve(place: &Place, record: &Record) -> Result<()> {
+    if let Some(ledger) = Ledger::retained(place, record)? {
+        ledger.write(&place.file(&format!("{}.usage", record.session)))?;
+    }
+    Ok(())
 }
 
 impl Counts {
@@ -78,11 +128,7 @@ impl Counts {
             }
         }
         ledger.months.entry(when.strftime("%Y-%m").to_string()).or_default().add(self);
-        let new = file.with_extension("usage.new");
-        let mut out = fs::File::create(&new).map_err(failed)?;
-        out.write_all(&serde_json::to_vec(&ledger).expect("counts are JSON")).and_then(|()| out.sync_all()).map_err(failed)?;
-        drop(out);
-        fs::rename(new, file).map_err(failed)
+        ledger.write(&file)
     }
 
     fn cost(&self, prices: &Rates, batch: bool) -> Option<f64> {
@@ -110,11 +156,19 @@ pub fn show(month: &str) -> Result<()> {
     let failed = |why| format!("usage: {why}");
     for entry in fs::read_dir(Place::folder()?).map_err(failed)? {
         let path = entry.map_err(failed)?.path();
-        if !path.extension().is_some_and(|ext| ext == "usage") {
-            continue;
-        }
-        let ledger: Ledger =
-            serde_json::from_slice(&fs::read(&path).map_err(failed)?).map_err(|_| format!("{}: invalid usage", path.display()))?;
+        let ledger: Ledger = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("usage") => {
+                serde_json::from_slice(&fs::read(&path).map_err(failed)?).map_err(|_| format!("{}: invalid usage", path.display()))?
+            }
+            Some("json") => {
+                let Some(task) = path.file_stem().and_then(|name| name.to_str()) else { continue };
+                let Ok(place) = Place::of(task) else { continue };
+                let Ok(Some(record)) = place.read() else { continue };
+                let Some(ledger) = Ledger::retained(&place, &record)? else { continue };
+                ledger
+            }
+            _ => continue,
+        };
         if let Some(counts) = ledger.months.get(month) {
             totals.entry((ledger.provider, ledger.model)).or_default()[ledger.batch as usize].add(counts);
         }

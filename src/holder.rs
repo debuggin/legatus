@@ -131,6 +131,9 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     if previous.as_ref().is_some_and(Record::pending_batch) {
         return Err("this batch still needs wait to collect its results".into());
     }
+    if let Some(record) = &previous {
+        crate::api::usage::preserve(&place, record)?;
+    }
     if order.chat.is_some() {
         let (tell, events) = mpsc::unbounded_channel();
         let (end, ended) = oneshot::channel();
