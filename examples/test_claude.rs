@@ -32,10 +32,14 @@ fn main() {
             if resumed {
                 println!("{}", json!({"type":"result","subtype":"success","origin":{"kind":"task-notification"},"result":""}));
             }
+        } else if message["message"]["content"] == "second" {
+            // The first result crossed the second prompt on the pipes.
+            answer("first");
         }
         message["isReplay"] = json!(true);
         println!("{message}");
         match message["message"]["content"].as_str().unwrap() {
+            "first" => {}
             "work" => {
                 println!("{}", json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"shell"}]}));
                 answer("running");

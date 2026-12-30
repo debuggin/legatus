@@ -34,6 +34,24 @@ fn interrupt_and_resume_ignore_the_interrupted_tasks_result() {
 }
 
 #[test]
+fn a_result_before_the_followup_replay_belongs_to_the_first_prompt() {
+    let place = start("claude-crossed", "first");
+    succeeds(&place.run(&["say", "test", "second"]));
+    assert_eq!(succeeds(&place.run(&["wait", "test"])), "second");
+    assert!(succeeds(&place.run(&["read", "test"])).starts_with("first\nsecond\ntest: ended, "));
+}
+
+#[test]
+fn a_forced_stop_settles_without_another_claude_prompt() {
+    let place = start("claude-now", "work");
+    succeeds(&place.run(&["stop", "test", "--now"]));
+    assert!(fails(&place.run(&["wait", "test"])).contains("stopped with --now"));
+    assert_eq!(place.record("test")["open"], false);
+    let log = std::fs::read_to_string(place.file("test", "log")).unwrap();
+    assert_eq!(log.lines().filter(|line| line.contains(" > ")).count(), 1);
+}
+
+#[test]
 fn errors_are_reported_by_wait() {
     let place = start("claude-error", "error");
     assert!(fails(&place.run(&["wait", "test"])).contains("Claude Code: failed"));
