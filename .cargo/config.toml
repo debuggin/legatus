@@ -1,3 +1,8 @@
 # Git for Windows also has a link.exe, so the linker is the one that comes with Rust.
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
+
+# After trim-paths, the macOS linker adds absolute object paths to the OSO debug map.
+# Keep debug info in a local dSYM and strip the map from the executable.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-Csplit-debuginfo=packed", "-Cstrip=symbols"]
