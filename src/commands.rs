@@ -1,13 +1,14 @@
-//! The four commands. Each joins the holder of the agent if there is one, and starts one if it needs to.
+//! Commands that speak to the holder of an agent or consult its record.
 
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::io::OwnedHandle;
+use std::time::SystemTime;
 
 use crate::Result;
 use crate::holder::{Order, Report, Request};
-use crate::record::{Place, Record};
+use crate::record::{Place, Recent, Record};
 use crate::system_windows as system;
 
 /// The holder of a task's agent, joined.
@@ -159,6 +160,49 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
         return print(&format!("{task}: submitted batch {session}"));
     }
     print(&format!("{task}: it works, session {session}"))
+}
+
+/// A read never settles an open turn. If the holder ends in the middle of the reply, its record has the last word.
+pub fn read(task: &str) -> Result<()> {
+    let place = Place::of(task)?;
+    if let Some(mut holder) = Holder::join(&place)?
+        && holder.ask(&Request::Read)
+    {
+        let mut line = String::new();
+        if matches!(BufReader::new(&holder.pipe).read_line(&mut line), Ok(1..)) && line.ends_with('\n') {
+            let recent = serde_json::from_str(&line).map_err(|why| format!("{task}: invalid reply: {why}"))?;
+            return show(task, "at work", recent);
+        }
+    }
+    let record = place.read()?.ok_or_else(|| unknown(task))?;
+    if record.chat.as_ref().is_some_and(|chat| chat.batch.is_some()) {
+        return Err(format!("{task}: use wait to collect the batch"));
+    }
+    show(task, "ended", record.recent())
+}
+
+fn show(task: &str, status: &str, recent: Recent) -> Result<()> {
+    for message in [&recent.older, &recent.latest] {
+        if !message.is_empty() {
+            print(message)?;
+        }
+    }
+    if recent.since == SystemTime::UNIX_EPOCH {
+        return print(&format!("{task}: {status}, no time recorded"));
+    }
+    let seconds = recent.since.elapsed().unwrap_or_default().as_secs();
+    print(&format!("{task}: {status}, {} without a message", duration(seconds)))
+}
+
+fn duration(seconds: u64) -> String {
+    let (number, unit) = match seconds {
+        0..60 => (seconds, "second"),
+        60..3600 => (seconds / 60, "minute"),
+        3600..86400 => (seconds / 3600, "hour"),
+        _ => (seconds / 86400, "day"),
+    };
+    let plural = if number == 1 { "" } else { "s" };
+    format!("{number} {unit}{plural}")
 }
 
 pub fn say(task: &str, parts: &[&str]) -> Result<()> {

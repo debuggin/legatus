@@ -2,8 +2,25 @@
 
 Legatus runs Codex directly through its app-server. It also runs Claude Code, Antigravity (`agy`) and other agents that speak
 [ACP](https://agentclientprotocol.com), the Agent Client Protocol. It also talks to chat models over HTTP through
-the OpenAI Chat Completions and Anthropic Messages APIs. From any shell, you can use `start`, `say`, `wait` and
+the OpenAI Chat Completions and Anthropic Messages APIs. From any shell, you can use `start`, `read`, `say`, `wait` and
 `stop` with both agents and chat models.
+
+```sh
+legatus start build-fix "Find out why the build fails and repair it." -- agy acp
+legatus read build-fix
+legatus say build-fix "The compiler was updated yesterday, look there first."
+legatus read build-fix
+legatus wait build-fix
+```
+
+Each [`read`](docs/commands.md#read) comes back at once with the last two messages, including one still being written.
+For example, while the tests run you might see
+
+```
+I found a flag the new compiler refuses.
+I removed it and started the tests.
+build-fix: at work, 2 minutes without a message
+```
 
 It is for you if you hand work to agents from scripts, or from another agent, and don't want to choose between waiting until
 an agent has gone the whole wrong way and killing it. You can add the sentence you forgot, you get its last words when it's
@@ -80,15 +97,8 @@ A Claude Code prompt can finish while a background command is still running.
 Legatus then closes the session and ends that command, so avoid this combination for work that depends on
 background commands.
 
-Give an agent something to do in the folder in which it should work. You choose the task name (`build-fix` here).
-The command after `--` starts the agent. Here we use Antigravity.
-
-```sh
-legatus start build-fix "Find out why the build fails and repair it." -- agy acp
-legatus say build-fix "The compiler was updated yesterday, look there first."
-legatus wait build-fix
-legatus stop build-fix
-```
+You choose the task name (`build-fix` above). You can `read` again from another shell or use
+`legatus stop build-fix` to end the turn.
 
 ### Try it without an account
 
@@ -180,8 +190,8 @@ it kept of your agents stays in `~/.legatus/agents` until you delete it.
 
 - It runs on Windows only.
 - Command-line agents can read files themselves. For a chat model Legatus appends text files to your message. It sends no images and runs no model tools.
-- It shows no intermediate answers. Everything the agent says is in [its log](docs/commands.md#what-is-kept-of-an-agent),
-  though, as it comes.
+- `wait` shows no intermediate answers. Use `read` to see what the agent has said so far.
+  The [log](docs/commands.md#what-is-kept-of-an-agent) keeps the conversation.
 - Nobody sits in front of an agent that was started like this. What it may do is decided by its own settings, and if it asks for
   permission all the same, the answer is no. `wait` tells you what it asked for.
 - It sets no limits of its own. An agent may work for days, and `wait` waits for days.
@@ -204,8 +214,10 @@ nothing. Fifty agents, started at the same moment, all worked after 0.4 seconds,
 it, and were all stopped within 0.4 seconds. Together, their hundred processes took 116 MB.
 
 For a very long turn we let the agent send five million updates, which made a log of 1 GB. The second half took as long as the
-first, and the process that wrote the log never grew beyond 1.6 MB. What it does grow with is the length of a single message,
-since it keeps the last one for you.
+first. The holder now keeps the last two messages for `read`. Their length determines how much space it needs for them.
+
+In a separate run, 30 calls to `read` while the log grew past 1 GB took a median of 21 ms each, including process startup.
+After the turn ended with a 1.16 GB log, the median of 30 calls was 16 ms. Neither case requires reading the log.
 
 To see what your own machine does, run `target/release/examples/measure` after the build above. It takes about two minutes.
 

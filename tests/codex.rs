@@ -1,4 +1,4 @@
-//! The four commands against examples/test_codex.rs. No installed agent, credentials or network.
+//! Commands against examples/test_codex.rs. No installed agent, credentials or network.
 
 mod place;
 
@@ -30,6 +30,16 @@ fn start(place: &Place, words: &str) {
         r".\codex.exe",
         "app-server",
     ]));
+}
+
+#[test]
+fn read_assembles_deltas_across_start_and_replaces_them_on_completion() {
+    let place = server("codex-read");
+    start(&place, "stream");
+    place::until("two deltas", || succeeds(&place.run(&["read", "one"])).starts_with("early\nPart ü\n\none: at work, "));
+    succeeds(&place.run(&["say", "one", "enough"]));
+    assert_eq!(succeeds(&place.run(&["wait", "one"])), "enough");
+    assert!(succeeds(&place.run(&["read", "one"])).starts_with("early\nenough\none: ended, "));
 }
 
 #[test]

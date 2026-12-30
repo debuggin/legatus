@@ -74,6 +74,7 @@ fn claude_stream_cache_and_conversation() {
     assert_eq!(second["messages"][2]["content"][0], content[0]);
     reply(req, 200, json!({"content":[{"type":"text","text":"twig"}],"stop_reason":"end_turn"}), None);
     assert_eq!(succeeds(&api.place.run(&["wait", "c"])), "twig");
+    assert!(succeeds(&api.place.run(&["read", "c"])).starts_with("leaf\ntwig\nc: ended, "));
 }
 
 #[test]

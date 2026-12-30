@@ -59,7 +59,8 @@ Sleep does no harm. Everything stands still and goes on afterwards, and if the a
 between it and its maker.
 
 After a restart, nothing runs any more, but the agents that were at work still have an open turn in their own books. The next
-command for such a task closes it, and the next `start` of any agent closes them all, in the background. You don't have to
+`say`, `wait` or `stop` for such a task closes it, and the next `start` of any agent closes them all in the background.
+`read` leaves it alone and shows only the messages saved before power was lost. You don't have to
 remember which they were.
 
 ## The disk is full

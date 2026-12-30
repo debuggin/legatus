@@ -35,8 +35,25 @@ pub struct Record {
     pub ended: String,
     /// The last thing the agent said in that turn.
     pub words: String,
+    /// Unlike the answer for wait, these can span two turns. Older records have only words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent: Option<Recent>,
     /// What whoever waits should know beside it.
     pub notes: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Recent {
+    pub older: String,
+    pub latest: String,
+    /// The start of this turn until its first words, then the time of its last piece of text.
+    pub since: SystemTime,
+}
+
+impl Record {
+    pub fn recent(&self) -> Recent {
+        self.recent.clone().unwrap_or_else(|| Recent { older: String::new(), latest: self.words.clone(), since: SystemTime::UNIX_EPOCH })
+    }
 }
 
 /// The place of one task's files.

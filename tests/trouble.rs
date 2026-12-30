@@ -188,6 +188,8 @@ fn an_agent_that_never_answers_can_be_stopped() {
     let place = Place::new("silent");
     let mut start = place.background(&["start", "one", "hello", "--", &agent(), "silent"]);
     until("it was greeted", || fs::read_to_string(place.file("one", "log")).is_ok_and(|log| log.contains("initialize")));
+    let silence = succeeds(&place.run(&["read", "one"]));
+    assert!(silence.starts_with("one: at work, ") && silence.ends_with(" without a message"), "{silence}");
     let mut wait = place.background(&["wait", "one"]);
     assert!(succeeds(&place.run(&["stop", "one"])).contains("ended before it had the words"));
     let why = fails(&start.wait_with_output_of());
@@ -212,6 +214,7 @@ fn a_log_that_cannot_be_written_does_not_end_the_turn() {
     // As with a full disk, each write fails from here on.
     let log = File::open(place.file("one", "log")).expect("a log");
     log.lock().expect("a lock");
+    until("words without a log", || succeeds(&place.run(&["read", "one"])).starts_with("working\none: at work, "));
     succeeds(&place.run(&["say", "one", "enough"]));
     let waited = place.run(&["wait", "one"]);
     assert_eq!(succeeds(&waited), "heard enough");

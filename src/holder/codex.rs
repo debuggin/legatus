@@ -8,7 +8,7 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Event, Held, Order, Pipes, Receipt, Record, Result, Starter};
+use super::{Event, Held, Live, Order, Pipes, Receipt, Record, Result, Starter};
 
 pub(super) fn is_server(command: &[String]) -> bool {
     matches!(command, [program, mode, ..] if mode == "app-server"
@@ -137,17 +137,18 @@ pub(super) async fn converse(
     let mut pending = Vec::new();
     let started = server
         .ask("turn/start", input(&session, words), |message| {
-            if matches!(message["method"].as_str(), Some("item/completed" | "turn/completed")) {
+            if matches!(message["method"].as_str(), Some("item/agentMessage/delta" | "item/completed" | "turn/completed")) {
                 pending.push(message);
             }
         })
         .await?;
     let turn = started["turn"]["id"].as_str().ok_or("Codex gave no turn id")?;
     let record = kept.insert(held.begin(session.clone()).map_err(|why| why.to_string())?);
-    starter.report(Ok(session.clone()));
+    let mut partial = None;
     for message in pending {
-        notification(record, turn, &message);
+        notification(record, turn, &message, &held.live, &mut partial);
     }
+    starter.report(Ok(session.clone()));
     let mut steers = HashMap::<u64, Receipt>::new();
     let mut interrupt = None;
     while record.open || !steers.is_empty() {
@@ -173,7 +174,7 @@ pub(super) async fn converse(
                     if message.get("id").is_some() {
                         server.refuse(&message).await?;
                     } else {
-                        notification(record, turn, &message);
+                        notification(record, turn, &message, &held.live, &mut partial);
                     }
                 } else if let Some(id) = message["id"].as_u64() {
                     if let Some(heard) = steers.remove(&id) {
@@ -193,14 +194,30 @@ pub(super) async fn converse(
     Ok(())
 }
 
-fn notification(record: &mut Record, turn: &str, message: &Value) {
+fn notification(record: &mut Record, turn: &str, message: &Value, live: &Live, partial: &mut Option<String>) {
     let params = &message["params"];
     if params["threadId"] != record.session || !record.open {
         return;
     }
     match message["method"].as_str() {
+        Some("item/agentMessage/delta") if params["turnId"] == turn => {
+            if let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str())
+                && !delta.is_empty()
+            {
+                let first = partial.as_deref() != Some(id);
+                if first {
+                    *partial = Some(id.into());
+                }
+                live.push(first, delta);
+            }
+        }
         Some("item/completed") if params["turnId"] == turn && params["item"]["type"] == "agentMessage" => {
-            if let Some(text) = params["item"]["text"].as_str() {
+            if let Some(text) = params["item"]["text"].as_str().filter(|text| !text.trim().is_empty()) {
+                if partial.take().is_some_and(|id| params["item"]["id"] == id) {
+                    live.complete(text);
+                } else {
+                    live.push(true, text);
+                }
                 record.words = text.to_owned();
             }
         }

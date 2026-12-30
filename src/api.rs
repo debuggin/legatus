@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::holder::{Event, Order, Starter};
+use crate::holder::{Event, Live, Order, Starter};
 use crate::record::{Place, Record};
 use crate::{Result, scan};
 use config::Provider;
@@ -72,7 +72,7 @@ pub async fn run(
     starter: &mut Starter,
     mut events: mpsc::UnboundedReceiver<Event>,
     mut ended: oneshot::Receiver<()>,
-    progress: watch::Sender<String>,
+    (progress, live): (watch::Sender<String>, Live),
 ) -> Result<()> {
     // Another say may have completed between reading the record and acquiring the pipe.
     let mut chat = if let Some(session) = &order.session {
@@ -99,6 +99,7 @@ pub async fn run(
         return Err("the conversation contains the provider key".into());
     }
     let new = order.session.is_none();
+    live.redact(&provider.key);
     let mut api = Api::new(&place, provider, new, Some(progress))?;
     if new {
         File::create(place.file("err")).map_err(|why| format!("err: {why}"))?;
@@ -109,7 +110,9 @@ pub async fn run(
     } else {
         None
     };
+    live.turn();
     let mut record = Record {
+        recent: batch.is_none().then(|| live.snapshot()),
         client_name: None,
         agent: vec![],
         folder: order.folder,
@@ -136,11 +139,12 @@ pub async fn run(
     starter.report(Ok(record.session.clone()));
     let mut pending = VecDeque::from([(order.words.expect("a chat message"), order.files)]);
     while let Some((words, files)) = pending.pop_front() {
+        live.turn();
         let prompt = Message::user(words, files, api.provider.anthropic);
         let mut answer = Answer::default();
         record.ended.clear();
         let result = {
-            let request = api.ask(record.chat.as_mut().unwrap(), &prompt, &mut answer);
+            let request = api.ask(record.chat.as_mut().unwrap(), &prompt, &mut answer, &live);
             tokio::pin!(request);
             loop {
                 tokio::select! {
@@ -158,6 +162,7 @@ pub async fn run(
         };
         // Keep complete events even if stop dropped the request. A key can span several deltas.
         let chat = record.chat.as_mut().unwrap();
+        record.recent = Some(live.snapshot());
         record.words = api.provider.redact(&answer.text);
         if !record.words.is_empty() || answer.reason.is_some() || !answer.usage.is_null() {
             api.log(json!({"answer":record.words,"finish_reason":answer.reason,"usage":answer.usage}))?;
@@ -257,7 +262,7 @@ impl Api {
         }
     }
 
-    async fn ask(&mut self, chat: &mut Chat, prompt: &Message, answer: &mut Answer) -> Result<()> {
+    async fn ask(&mut self, chat: &mut Chat, prompt: &Message, answer: &mut Answer, live: &Live) -> Result<()> {
         if prompt.contains(&self.provider.key) {
             return Err("message contains the provider key".into());
         }
@@ -285,7 +290,7 @@ impl Api {
         let maximum = model.maximum();
         self.log(json!({"model":id,"context_length":context,"max_tokens":maximum,"prompt":prompt}))?;
         let response = self.send(self.client.post(format!("{}/{path}", self.provider.url)).json(&body)).await?;
-        answer.read(response, self.provider.anthropic).await
+        answer.read(response, self.provider.anthropic, live).await
     }
 }
 
@@ -333,10 +338,12 @@ struct Answer {
 }
 
 impl Answer {
-    async fn read(&mut self, response: Response, anthropic: bool) -> Result<()> {
+    async fn read(&mut self, response: Response, anthropic: bool, live: &Live) -> Result<()> {
         let kind = response.headers().get(CONTENT_TYPE).and_then(|h| h.to_str().ok()).unwrap_or_default();
         if !kind.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/event-stream") {
-            return self.accept(response.json().await.map_err(network)?, anthropic);
+            self.accept(response.json().await.map_err(network)?, anthropic)?;
+            live.push(true, &self.text);
+            return Ok(());
         }
         let mut events = sse_stream::SseStream::from_bytes_stream(response.bytes_stream());
         while let Some(event) = events.next().await {
@@ -348,7 +355,9 @@ impl Answer {
             if anthropic && event["type"] == "message_stop" {
                 return Ok(());
             }
+            let before = self.text.len();
             self.accept(event, anthropic)?;
+            live.push(before == 0, &self.text[before..]);
         }
         let end = if anthropic { "message_stop" } else { "[DONE]" };
         Err(format!("incomplete answer (stream ended without {end})"))

@@ -191,6 +191,13 @@ fn long(place: &Place, updates: usize) {
     let began = Instant::now();
     place.run(&["wait", "one"]);
     println!("    wait after it: {:.0} ms", milliseconds(began));
+    let mut reads = Vec::new();
+    for _ in 0..30 {
+        let began = Instant::now();
+        place.run(&["read", "one"]);
+        reads.push(milliseconds(began));
+    }
+    println!("    read after it: {}", times(reads));
 }
 
 fn still(place: &Place) -> Option<Load> {

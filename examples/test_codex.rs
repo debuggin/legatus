@@ -9,6 +9,11 @@ fn say(text: &str) {
     println!("{}", json!({"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":item}}));
 }
 
+fn delta(turn: &str, text: &str) {
+    let params = json!({"threadId":"thread","turnId":turn,"itemId":"m","delta":text});
+    println!("{}", json!({"method":"item/agentMessage/delta","params":params}));
+}
+
 fn complete(status: &str) {
     let turn = json!({"id":"turn","status":status,"items":[],"error":{"message":"could not finish"}});
     println!("{}", json!({"method":"turn/completed","params":{"threadId":"thread","turn":turn}}));
@@ -51,8 +56,19 @@ fn main() {
                     continue;
                 }
                 say("early");
+                if words() == "stream" {
+                    delta("turn", "Part ");
+                }
                 answer(json!({"turn":{"id":"turn","status":"inProgress","items":[]}}));
                 match words() {
+                    "stream" => {
+                        delta("turn", "ü\n");
+                        delta("old", "stale");
+                        println!(
+                            "{}",
+                            json!({"method":"item/reasoning/textDelta","params":{"threadId":"thread","turnId":"turn","delta":"private"}})
+                        );
+                    }
                     "work" => {}
                     "fail" => complete("failed"),
                     "early" => complete("completed"),

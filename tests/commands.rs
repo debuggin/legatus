@@ -1,10 +1,70 @@
-//! The four commands, each a process of its own as in real use, with the agent in examples/test_agent.rs.
+//! The commands, each a process of its own as in real use, with the agent in examples/test_agent.rs.
 
 mod place;
 
 use std::process::Stdio;
 
 use place::{Place, agent, fails, succeeds, text, until};
+
+#[test]
+fn read_is_repeatable_across_prompts_and_turns_and_fresh_on_start() {
+    let place = Place::new("read");
+    let read = || succeeds(&place.run(&["read", "one"]));
+    assert_eq!(fails(&place.run(&["read", "one"])), "one: no agent has worked on it");
+    assert_eq!(place.run(&["read", "one", "--follow"]).status.code(), Some(2));
+    place.start("one", "work");
+    place.until_the_script_runs("one");
+    until("working", || read().starts_with("working\none: at work, "));
+    succeeds(&place.run(&["say", "one", "go on"]));
+    until("two messages", || read().starts_with("working\nheard go on\none: at work, "));
+    assert!(read().starts_with("working\nheard go on\none: at work, "));
+    assert_eq!(place.alive("one"), 2);
+    succeeds(&place.run(&["say", "one", "enough"]));
+    assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard enough");
+    assert!(read().starts_with("heard go on\nheard enough\none: ended, "));
+    succeeds(&place.run(&["say", "one", "again"]));
+    succeeds(&place.run(&["wait", "one"]));
+    assert!(read().starts_with("heard enough\nheard again\none: ended, "));
+    place.start("one", "quiet");
+    assert!(succeeds(&place.run(&["wait", "one"])).is_empty());
+    let silence = read();
+    assert!(silence.starts_with("one: ended, ") && silence.ends_with(" without a message"), "{silence}");
+}
+
+#[test]
+fn read_leaves_an_abandoned_turn_alone_and_needs_no_log() {
+    let place = Place::new("read-abandoned");
+    place.start("one", "hello");
+    succeeds(&place.run(&["wait", "one"]));
+    let mut record = place.record("one");
+    record["open"] = true.into();
+    record["ended"] = "".into();
+    record.as_object_mut().unwrap().remove("recent");
+    let saved = serde_json::to_vec(&record).unwrap();
+    std::fs::write(place.file("one", "json"), &saved).unwrap();
+    std::fs::remove_file(place.file("one", "log")).unwrap();
+    assert_eq!(succeeds(&place.run(&["read", "one"])), "heard hello\none: ended, no time recorded");
+    assert_eq!(std::fs::read(place.file("one", "json")).unwrap(), saved);
+    assert!(!place.file("one", "log").exists());
+}
+
+#[test]
+fn silence_runs_from_the_last_words_or_a_new_silent_turn() {
+    let place = Place::new("silence");
+    place.start("one", "hello");
+    succeeds(&place.run(&["wait", "one"]));
+    let mut record = place.record("one");
+    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(720);
+    record["recent"]["since"] = serde_json::to_value(earlier).unwrap();
+    let saved = serde_json::to_vec(&record).unwrap();
+    std::fs::write(place.file("one", "json"), &saved).unwrap();
+    assert_eq!(succeeds(&place.run(&["read", "one"])), "heard hello\none: ended, 12 minutes without a message");
+    assert_eq!(std::fs::read(place.file("one", "json")).unwrap(), saved);
+    succeeds(&place.run(&["say", "one", "quiet"]));
+    assert!(succeeds(&place.run(&["wait", "one"])).is_empty());
+    let current = succeeds(&place.run(&["read", "one"]));
+    assert!(current.starts_with("heard hello\none: ended, ") && current.contains("second"), "{current}");
+}
 
 #[test]
 fn a_turn_ends_with_the_last_words() {
@@ -193,6 +253,7 @@ fn what_an_agent_tells_again_is_not_its_answer() {
     for (words, answer) in [("again", "heard again"), ("quiet", "")] {
         succeeds(&place.run(&["say", "one", words]));
         assert_eq!(succeeds(&place.run(&["wait", "one"])), answer);
+        assert!(succeeds(&place.run(&["read", "one"])).starts_with("heard hello\nheard again\none: ended, "));
     }
 }
 

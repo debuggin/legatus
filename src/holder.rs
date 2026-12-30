@@ -2,6 +2,9 @@
 //! serves the pipe on which the short commands join. It ends with the agent's turn, and takes along all that the agent started.
 
 mod codex;
+mod messages;
+
+pub(crate) use messages::Live;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Write};
@@ -60,6 +63,7 @@ pub type Report = Result<String>;
 /// One request per line. Say gets an empty acknowledgement, Wait gets API rate notices, and the holder's exit answers a stop.
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    Read,
     Wait,
     Say(String),
     SayFiles(String, String),
@@ -132,6 +136,7 @@ impl Starter {
 struct Held {
     order: Order,
     place: Place,
+    live: Live,
     /// The task's record of a turn that is still open.
     left: Option<Record>,
     mark: String,
@@ -143,7 +148,9 @@ struct Held {
 impl Held {
     fn begin(&self, session: String) -> io::Result<Record> {
         let order = &self.order;
+        self.live.turn();
         let record = Record {
+            recent: Some(self.live.snapshot()),
             chat: None,
             agent: order.agent.clone(),
             client_name: order.client_name.clone(),
@@ -176,12 +183,14 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     if let Some(record) = &previous {
         crate::api::usage::preserve(&place, record)?;
     }
+    let prior = previous.as_ref().filter(|old| order.session.as_ref() == Some(&old.session));
+    let live = Live::new(prior.map(Record::recent));
     if order.chat.is_some() {
         let (tell, events) = mpsc::unbounded_channel();
         let (end, ended) = oneshot::channel();
         let (progress, updates) = watch::channel(String::new());
-        tokio::spawn(serve(place.pipe(), pipe, tell, end, Some(updates)));
-        return crate::api::run(place, order, previous, starter, events, ended, progress).await;
+        tokio::spawn(serve(place.pipe(), pipe, tell, end, live.clone(), Some(updates)));
+        return crate::api::run(place, order, previous, starter, events, ended, (progress, live)).await;
     }
     let left = previous.filter(|kept| kept.open);
     if left.is_none() && order.words.is_none() {
@@ -204,15 +213,15 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     }
     let (tell, events) = mpsc::unbounded_channel();
     let (end, ended) = oneshot::channel();
-    tokio::spawn(serve(place.pipe(), pipe, tell.clone(), end, None));
-    let held = Held { order, place, left, mark: watch.mark, job, alone: Arc::default() };
+    tokio::spawn(serve(place.pipe(), pipe, tell.clone(), end, live.clone(), None));
+    let held = Held { order, place, left, live, mark: watch.mark, job, alone: Arc::default() };
     let done = tokio::select! {
         done = work(&held, tell, events, starter) => done,
         // The record says that the turn is open, as it is, but not that nobody knows why.
         _ = ended => {
             let own = |kept: &Record| kept.holder == std::process::id() && kept.ended.is_empty();
             if let Some(kept) = held.place.read()?.filter(own) {
-                let _ = held.place.write(&Record { ended: "it was stopped with --now".into(), ..kept });
+                let _ = held.place.write(&Record { ended: "it was stopped with --now".into(), recent: Some(held.live.snapshot()), ..kept });
             }
             Err("it was stopped with --now".into())
         }
@@ -225,7 +234,14 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
 }
 
 /// Lets the short commands in, each on a pipe of its own.
-async fn serve(name: String, mut pipe: NamedPipeServer, tell: Events, end: oneshot::Sender<()>, updates: Option<watch::Receiver<String>>) {
+async fn serve(
+    name: String,
+    mut pipe: NamedPipeServer,
+    tell: Events,
+    end: oneshot::Sender<()>,
+    live: Live,
+    updates: Option<watch::Receiver<String>>,
+) {
     let end = Arc::new(Mutex::new(Some(end)));
     loop {
         let joined = pipe.connect().await;
@@ -235,7 +251,7 @@ async fn serve(name: String, mut pipe: NamedPipeServer, tell: Events, end: onesh
         };
         let guest = mem::replace(&mut pipe, next);
         if joined.is_ok() {
-            tokio::spawn(answer(guest, tell.clone(), end.clone(), updates.clone()));
+            tokio::spawn(answer(guest, tell.clone(), end.clone(), live.clone(), updates.clone()));
         }
     }
 }
@@ -244,6 +260,7 @@ async fn answer(
     pipe: NamedPipeServer,
     tell: Events,
     end: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    live: Live,
     updates: Option<watch::Receiver<String>>,
 ) {
     let mut pipe = BufReader::new(pipe);
@@ -251,6 +268,12 @@ async fn answer(
     // One that only waits for the holder's end sends nothing.
     while matches!(pipe.read_line(&mut line).await, Ok(1..)) {
         match serde_json::from_str(&line) {
+            Ok(Request::Read) => {
+                let mut reply = serde_json::to_vec(&live.snapshot()).expect("messages are JSON");
+                reply.push(b'\n');
+                let _ = pipe.write_all(&reply).await;
+                return;
+            }
             Ok(Request::Wait) => {
                 let Some(mut status) = updates else { return };
                 loop {
@@ -349,6 +372,9 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     // An agent may answer that a turn is over before it has written that down itself. Its own end comes now that its input is closed.
     // Until then the turn counts as open: whoever is ended in between leaves it to the next one.
     let over = !mem::replace(&mut record.open, true);
+    if order.words.is_some() {
+        record.recent = Some(held.live.snapshot());
+    }
     let written = place.write(&record);
     if !waited {
         end.await.map_err(|why| why.to_string())?.map_err(|why| format!("the agent's end cannot be waited for: {why}"))?;
@@ -478,7 +504,7 @@ async fn converse(
     let mut unanswered = 1;
     let mut steering_now = 0;
     let mut deferred = std::collections::VecDeque::<(String, Receipt)>::new();
-    let mut speech = Speech::default();
+    let mut speech = Speech::new(held.live.clone());
     let mut stopping = false;
     prompt(words.clone())?;
     starter.report(Ok(session.to_string()));
@@ -489,6 +515,7 @@ async fn converse(
         if unanswered == 0
             && let Some((words, heard)) = deferred.pop_front()
         {
+            held.live.turn();
             prompt(words)?;
             unanswered += 1;
             let _ = heard.send(Ok(()));
@@ -524,6 +551,9 @@ async fn converse(
                 let _ = heard.send(result);
             }
             Event::Say(words, _, heard) => {
+                if unanswered == 0 {
+                    held.live.turn();
+                }
                 prompt(words)?;
                 unanswered += 1;
                 let _ = heard.send(Ok(()));
@@ -547,7 +577,9 @@ async fn converse(
             }
         }
     }
-    record.words = speech.text;
+    if speech.spoken {
+        record.words = held.live.snapshot().latest;
+    }
     record.open = agent.is_incoming_closed();
     if !record.open
         && let Err(why) = close(agent, session, can_close).await
@@ -690,22 +722,28 @@ fn refuse(asked: &RequestPermissionRequest) -> RequestPermissionResponse {
     }))
 }
 
-/// The last message of the agent, put together from its pieces.
-#[derive(Default)]
+/// Where the next piece of an ACP message belongs.
 struct Speech {
-    text: String,
+    live: Live,
+    spoken: bool,
     id: Option<MessageId>,
     over: bool,
 }
 
 impl Speech {
+    fn new(live: Live) -> Self {
+        Self { live, spoken: false, id: None, over: true }
+    }
+
     fn hear(&mut self, update: SessionUpdate) {
         match update {
-            SessionUpdate::AgentMessageChunk(ContentChunk { content: ContentBlock::Text(piece), message_id, .. }) => {
-                if self.over || message_id != self.id {
-                    *self = Speech { id: message_id, ..Speech::default() };
-                }
-                self.text += &piece.text;
+            SessionUpdate::AgentMessageChunk(ContentChunk { content: ContentBlock::Text(piece), message_id, .. })
+                if !piece.text.is_empty() =>
+            {
+                self.live.push(self.over || message_id != self.id, &piece.text);
+                self.id = message_id;
+                self.spoken |= !piece.text.trim().is_empty();
+                self.over = false;
             }
             SessionUpdate::ToolCall(_) => self.pause(),
             _ => {}
@@ -784,21 +822,36 @@ mod tests {
 
     #[test]
     fn the_last_message_is_kept_whole() {
-        let mut speech = Speech::default();
+        let mut speech = Speech::new(Live::new(None));
         for piece in [said("I run ", Some("1")), said("it.", Some("1")), said("Do", Some("2")), said("ne.", Some("2"))] {
             speech.hear(piece);
         }
-        assert_eq!(speech.text, "Done.");
+        assert_eq!(speech.live.snapshot().older, "I run it.");
+        assert_eq!(speech.live.snapshot().latest, "Done.");
+    }
+
+    #[test]
+    fn blank_steps_are_silent_but_leading_whitespace_is_kept() {
+        let mut speech = Speech::new(Live::new(None));
+        speech.hear(said("Checking", Some("step-2")));
+        let since = speech.live.snapshot().since;
+        speech.hear(said("\n\n\n", Some("step-4")));
+        speech.hear(said("\n\n", Some("step-6")));
+        assert_eq!(speech.live.snapshot().since, since);
+        speech.hear(said("Blue.", Some("step-6")));
+        assert_eq!(speech.live.snapshot().older, "Checking");
+        assert_eq!(speech.live.snapshot().latest, "\n\nBlue.");
     }
 
     #[test]
     fn a_tool_call_parts_messages_that_have_no_id() {
-        let mut speech = Speech::default();
+        let mut speech = Speech::new(Live::new(None));
         let call: SessionUpdate =
             serde_json::from_str(r#"{"sessionUpdate":"tool_call","toolCallId":"1","title":"run"}"#).expect("a tool call");
         for piece in [said("I run it.", None), call, said("Do", None), said("ne.", None)] {
             speech.hear(piece);
         }
-        assert_eq!(speech.text, "Done.");
+        assert_eq!(speech.live.snapshot().older, "I run it.");
+        assert_eq!(speech.live.snapshot().latest, "Done.");
     }
 }

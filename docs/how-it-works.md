@@ -6,7 +6,7 @@ are only visitors.
 
 ```mermaid
 flowchart LR
-    you["start, say, wait, stop"] -- named pipe --> holder
+    you["start, read, say, wait, stop"] -- named pipe --> holder
     holder -- Codex app-server or ACP --> agent
     agent --> scripts["whatever it starts"]
     guard -. watches .-> holder
@@ -22,8 +22,13 @@ never more than one holder for a task, however many shells try at the same time.
 
 With Codex, the holder opens a thread with `thread/start` or takes up an existing one with `thread/resume`.
 It checks the requested model and effort before sending `turn/start`. The reply gives it the turn ID to use
-for `turn/steer` when you say more and `turn/interrupt` when you stop it. The holder keeps the last agent message
-from `item/completed`. Even after an interrupt, it waits for `turn/completed` before closing the server's input.
+for `turn/steer` when you say more and `turn/interrupt` when you stop it. The holder joins `item/agentMessage/delta`
+pieces and takes the final text of the same message from `item/completed`. Even after an interrupt, it waits
+for `turn/completed` before closing the server's input.
+
+For [`read`](commands.md#read), the holder keeps the last two messages in memory and notes when it last heard words.
+It groups ACP text by message ID or, where there is none, by tool calls and prompt endings. Each chat answer is one message.
+The holder serves a copy over the pipe and saves it in the record at the end. Reading never searches the log.
 
 When an ACP agent advertises `_meta.steering.supported`, the holder sends mid-turn words with `_session/steering`.
 An `injected` reply acknowledges the words. The original prompt still owns the answer. The holder asks for
@@ -88,8 +93,8 @@ holder didn't get to finish, the guard ends whatever carries the mark, and then 
 the conversation, cancels any remaining turn, says nothing else, and ends. With Codex, the turn ended with
 the old server, so there is nothing to interrupt on the new one.
 
-If the guard is gone as well, because the power went, the turn stays open until the next visitor. Every command that finds an
-open turn without a holder closes it first, or sees it closed by whoever was quicker. And every guard, when it begins, looks
+If the guard is gone as well, because the power went, the turn stays open. A `read` only shows the saved record.
+The next `start`, `say`, `wait` or `stop` on the task takes care of the open turn. Every guard, when it begins, looks
 through the folder for turns that others have left open.
 
 ## What is written, and what isn't

@@ -1,4 +1,4 @@
-//! Four commands for Codex, ACP agents and chat APIs.
+//! Commands for Codex, ACP agents and chat APIs.
 
 mod api;
 mod commands;
@@ -28,6 +28,8 @@ legatus start TASK WORDS --with PROVIDER [--model ID] [--effort LEVEL] [--ends-w
     asks a chat model from config.toml, appending the contents of each file (- reads standard input)
 legatus start TASK --batch FILE.jsonl --with PROVIDER [--model ID] [--effort LEVEL]
     submits named prompts together. wait collects the answers into files and stop asks the provider to cancel
+legatus read TASK
+    shows the last two messages, even while the agent works, and how long it has been silent
 legatus say TASK WORDS [--files FILE ...]
     says something to it, also while it works; one that has ended is taken up again in its conversation and folder
 legatus wait TASK
@@ -130,6 +132,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        ["read", task] => commands::read(task),
         ["say", task, ref words @ ..] if !words.is_empty() => commands::say(task, words),
         ["wait", task] => commands::wait(task),
         ["usage", month] => api::usage::show(month),

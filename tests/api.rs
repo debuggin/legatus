@@ -85,6 +85,31 @@ fn delta(writer: &mut impl Write, text: &str) {
 }
 
 #[test]
+fn read_shows_only_chat_text_even_before_the_stream_ends() {
+    let api = Api::new("read-stream");
+    let read = || succeeds(&api.place.run(&["read", "a"]));
+    api.start("a", "question");
+    api.models(json!([{"id":"a"}]));
+    assert!(read().starts_with("a: at work, "));
+    succeeds(&api.command(&["say", "a", "more"]).output().unwrap());
+    api.chat(answer("stop", "first"));
+    let mut req = api.receive("/v1/chat/completions");
+    let _: Value = serde_json::from_reader(req.as_reader()).unwrap();
+    let mut writer = req.into_writer();
+    open_stream(&mut writer);
+    delta(&mut writer, "second fictional-");
+    delta(&mut writer, "test-value");
+    place::until("redacted live answer", || read().starts_with("first\nsecond [redacted]\na: at work, "));
+    delta(&mut writer, "!");
+    writeln!(writer, "data: {}\n\ndata: [DONE]\n", json!({"choices":[{"finish_reason":"stop"}]})).unwrap();
+    writer.flush().unwrap();
+    drop(writer);
+    assert_eq!(succeeds(&api.place.run(&["wait", "a"])), "second [redacted]!");
+    assert!(read().starts_with("first\nsecond [redacted]!\na: ended, "));
+    assert!(!fs::read_to_string(api.place.file("a", "json")).unwrap().contains(TOKEN));
+}
+
+#[test]
 fn interrupted_streams_keep_their_text_without_replaying_or_leaking_a_key() {
     for task in ["cancel", "now", "eof", "length", "error"] {
         let api = Api::new(&format!("stream-{task}"));

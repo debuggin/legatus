@@ -1,8 +1,16 @@
 # The commands
 
+```sh
+legatus start build-fix "Find out why the build fails and repair it." -- agy acp
+legatus read build-fix
+legatus say build-fix "The compiler was updated yesterday, look there first."
+legatus read build-fix
+legatus wait build-fix
+```
+
 You speak of an agent by the name of its task, which you choose when you start it. It may have letters, digits, dots, `_` and
-`-`, and begins with a letter or a digit. What Legatus itself has to say about an agent is one line that begins with that name,
-so whatever `wait` prints without it are the agent's own words. A command returns 0 when it did what you asked. Otherwise it
+`-`, and begins with a letter or a digit. Legatus begins its own lines with that name and prints the agent's words as they came.
+A command returns 0 when it did what you asked. Otherwise it
 writes the reason to standard error and returns 1, or 2 when it can't tell which command you meant. `legatus help` lists them
 all.
 
@@ -47,6 +55,27 @@ there.
 
 As long as an agent is at work on a task, a second `start` with that name is refused. Afterwards you can use the name again. The
 new agent then takes the place of the old one, whose conversation is still in the agent's own store.
+
+## read
+
+```sh
+legatus read build-fix
+```
+
+```
+I found a flag the new compiler refuses.
+I removed it and started the tests.
+build-fix: at work, 12 minutes without a message
+```
+
+You get the agent's last two messages, older first, including the text so far of an unfinished one.
+They can span two turns. Your prompts, tool calls and the agent's thoughts stay out. You can read as often as you like.
+Each call returns immediately and leaves the conversation alone.
+
+The last line says `at work` or `ended`. The time runs from the latest piece of text, even after the turn ends.
+Until the first words of a new turn it runs from the start of that turn. A long command can leave an agent silent for
+some time. If it has never spoken, you get just the status line. An unknown task gives `build-fix: no agent has worked on it`.
+Use `wait` to collect a batch.
 
 ## Chat providers
 
@@ -183,8 +212,8 @@ This tells the agent to end its turn, waits until it has done that and written i
 started. You read `build-fix: ended, session ...`, or `build-fix: no agent runs` if there was nothing to stop. The conversation
 is still there, and `say` goes on with it.
 
-An agent that doesn't react any more is ended with `legatus stop build-fix --now`, without being asked. Its last words are lost
-then, and `wait` tells you that it was stopped with `--now`.
+An agent that doesn't react any more is ended with `legatus stop build-fix --now`, without being asked.
+`read` can still show what the holder heard. `wait` tells you that it was stopped with `--now`.
 
 An agent's window is part of the agent. If it opened an editor or a browser that wasn't running before, that ends with it, and
 so does whatever you have opened from there yourself. In the same way, an agent that another agent has started with Legatus
@@ -195,7 +224,8 @@ belongs to that one and ends with it.
 Legatus keeps three files of each task in `~/.legatus/agents`, or in the folder that the variable `LEGATUS_HOME` names. The two
 places know nothing of each other's agents, so with a folder of its own, a script can use any names it likes.
 
-`build-fix.json` says who the agent is, how its last turn ended and what its last words were. `build-fix.log` has every line of
+`build-fix.json` says who the agent is, how its last turn ended and what its last two messages were.
+Older records have only the last answer and no time for it. `build-fix.log` has every line of
 the Codex or ACP conversation that went to the agent (`>`) or came from it (`<`), with the time in milliseconds since 1970. `build-fix.err` has what the
 agent wrote to standard error, and what Legatus itself couldn't tell anybody. A new start under the same name begins the last
 two anew. When no agent is at work on a task, you can delete its files.
