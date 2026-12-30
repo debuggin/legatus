@@ -3,6 +3,7 @@ pub mod batch;
 mod claude;
 mod config;
 mod models;
+pub mod usage;
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -159,6 +160,9 @@ pub async fn run(
         record.words = api.provider.redact(&answer.text);
         if !record.words.is_empty() || answer.reason.is_some() || !answer.usage.is_null() {
             api.log(json!({"answer":record.words,"finish_reason":answer.reason,"usage":answer.usage}))?;
+            if !answer.usage.is_null() {
+                usage::Counts::from_server(&answer.usage).save(&place, &record.session, chat, jiff::Timestamp::now())?;
+            }
         }
         if !record.words.is_empty() {
             chat.messages.push(prompt);

@@ -6,6 +6,7 @@ use std::{env, fs};
 use serde::Deserialize;
 use toml::Spanned;
 
+use super::usage::Rates;
 use crate::{Result, record};
 
 #[derive(Deserialize)]
@@ -25,6 +26,8 @@ struct Settings {
     scan: Option<bool>,
     model: Option<String>,
     effort: Option<String>,
+    #[serde(default)]
+    prices: HashMap<String, Rates>,
 }
 
 #[derive(Deserialize)]
@@ -43,8 +46,8 @@ pub(super) struct Provider {
     pub private_words: Option<Vec<String>>,
 }
 
-impl Provider {
-    pub fn read(name: &str) -> Result<Self> {
+impl Config {
+    fn read() -> Result<(PathBuf, String, Self)> {
         let home = match env::var_os("LEGATUS_HOME") {
             Some(folder) => PathBuf::from(folder),
             None => record::home()?,
@@ -52,7 +55,7 @@ impl Provider {
         let file = home.join("config.toml");
         let text = fs::read_to_string(&file).map_err(|why| format!("{}: {why}", file.display()))?;
         let line = |at: usize| text.as_bytes()[..at].iter().filter(|&&b| b == b'\n').count() + 1;
-        let mut config: Config = toml::from_str(&text).map_err(|error| {
+        let config: Config = toml::from_str(&text).map_err(|error| {
             // TOML diagnostics can include the entire line, even an accidentally pasted key.
             let number = line(error.span().map_or(0, |span| span.start));
             let reason = if error.message().starts_with("unknown field") {
@@ -64,7 +67,31 @@ impl Provider {
             };
             format!("{} line {number}: {reason}", file.display())
         })?;
+        Ok((home, text, config))
+    }
+}
+
+pub(super) fn prices() -> Result<HashMap<String, HashMap<String, Rates>>> {
+    let (_, _, config) = Config::read()?;
+    let mut prices = HashMap::new();
+    for (name, settings) in config.providers {
+        let variable = format!("LEGATUS_{}_PRICES", name.to_ascii_uppercase());
+        let rates = match env::var(&variable) {
+            Ok(text) => serde_json::from_str(&text).map_err(|_| format!("invalid {variable}"))?,
+            Err(env::VarError::NotPresent) => settings.prices,
+            Err(_) => return Err(format!("invalid {variable}")),
+        };
+        prices.insert(name, rates);
+    }
+    Ok(prices)
+}
+
+impl Provider {
+    pub fn read(name: &str) -> Result<Self> {
+        let (home, text, mut config) = Config::read()?;
+        let file = home.join("config.toml");
         let settings = config.providers.remove(name).ok_or_else(|| format!("{}: unknown provider", file.display()))?;
+        let line = |at: usize| text.as_bytes()[..at].iter().filter(|&&b| b == b'\n').count() + 1;
         let variable = |field: &str| format!("LEGATUS_{}_{field}", name.to_ascii_uppercase());
         let over = |field: &str| match env::var(variable(field)) {
             Ok(value) => Ok(Some(value)),

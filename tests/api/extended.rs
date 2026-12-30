@@ -171,10 +171,7 @@ fn usage_sums_a_utc_month_without_a_key() {
     api.models(json!([{"id":"seed"}]));
     api.chat(answer("stop", "done"));
     succeeds(&api.place.run(&["wait", "c"]));
-    let month = std::time::SystemTime::now();
-    let now = httpdate::fmt_http_date(month);
-    let month_num = "JanFebMarAprMayJunJulAugSepOctNovDec".find(&now[8..11]).unwrap() / 3 + 1;
-    let date = format!("{}-{month_num:02}", &now[12..16]);
+    let date = jiff::Timestamp::now().strftime("%Y-%m").to_string();
     let out = succeeds(&api.place.run(&["usage", &date]));
     assert!(out.contains("sample seed") && out.contains("input=12") && !out.contains('$'), "{out}");
     api.start("c", "again");

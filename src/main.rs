@@ -31,6 +31,8 @@ legatus wait TASK
     ends when the agent has ended its turn, with its last words
 legatus stop TASK [--now]
     cancels the turn, then ends all that the agent started; with --now without asking the agent
+legatus usage YYYY-MM
+    shows UTC token counts by provider and model, with cost where prices are configured
 legatus install
     puts this program into the folder .legatus in your home, also while agents work
 legatus uninstall
@@ -110,6 +112,7 @@ fn main() -> ExitCode {
         }
         ["say", task, ref words @ ..] if !words.is_empty() => commands::say(task, words),
         ["wait", task] => commands::wait(task),
+        ["usage", month] => api::usage::show(month),
         ["stop", task] => commands::stop(task, false),
         ["stop", task, "--now"] => commands::stop(task, true),
         ["install"] => install::install(),

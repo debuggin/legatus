@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncBufReadExt;
 use tokio_util::io::StreamReader;
 
+use super::usage::Counts;
 use super::{Answer, Api, Chat, Message, Provider, complete, network, retry_after};
 use crate::record::{Place, Record};
 use crate::{Result, scan};
@@ -161,15 +162,27 @@ impl Api {
         }
         let directory = place.file(&record.session);
         fs::create_dir_all(&directory).map_err(|e| format!("results: {e}"))?;
-        let mut missing = record.chat.as_ref().unwrap().batch.as_ref().unwrap().names.clone();
+        let chat = record.chat.as_ref().unwrap();
+        let mut missing = chat.batch.as_ref().unwrap().names.clone();
+        let mut counts = Counts::default();
         for path in paths {
             let response = self.send(self.client.get(path)).await?;
-            self.read_results(response, &directory, &mut missing, &mut record.notes).await?;
+            self.read_results(response, &directory, &mut missing, &mut record.notes, &mut counts).await?;
         }
         for name in missing {
             let reason = status["errors"]["data"][0]["message"].as_str().or_else(|| status["status"].as_str()).unwrap_or("missing result");
             record.notes.push(self.provider.redact(&format!("{name}: no answer ({reason})")));
         }
+        let when = status["ended_at"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .or_else(|| {
+                ["completed_at", "cancelled_at", "expired_at", "failed_at"]
+                    .iter()
+                    .find_map(|field| status[field].as_i64().and_then(|s| jiff::Timestamp::from_second(s).ok()))
+            })
+            .unwrap_or_else(jiff::Timestamp::now);
+        counts.save(place, &record.session, chat, when)?;
         record.words = directory.display().to_string();
         record.ended = if record.notes.is_empty() { "end_turn".into() } else { format!("{} failed in batch", record.notes.len()) };
         Ok(())
@@ -181,6 +194,7 @@ impl Api {
         dir: &std::path::Path,
         missing: &mut BTreeSet<String>,
         failures: &mut Vec<String>,
+        counts: &mut Counts,
     ) -> Result<()> {
         let mut lines = StreamReader::new(response.bytes_stream().map_err(io::Error::other)).lines();
         while let Some(line) = lines.next_line().await.map_err(|_| "batch download interrupted")? {
@@ -196,6 +210,7 @@ impl Api {
                 fs::write(dir.join(format!("{name}.txt")), self.provider.redact(&answer.text)).map_err(|e| format!("{name}: {e}"))?;
             }
             self.log(json!({"name":name,"finish_reason":answer.reason,"usage":answer.usage}))?;
+            counts.add(&Counts::from_server(&answer.usage));
         }
         Ok(())
     }
