@@ -1,6 +1,6 @@
-mod place;
 #[path = "api/extended.rs"]
 mod extended;
+mod place;
 #[path = "../examples/test_api.rs"]
 #[allow(dead_code)]
 mod server;
