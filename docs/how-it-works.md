@@ -14,7 +14,9 @@ flowchart LR
 
 ## The holder
 
-The holder starts the agent, speaks ACP with it and writes the log. The commands join it on a named pipe that only your user on
+The holder starts the command after `--`, speaks ACP with it and writes the log. For Antigravity it talks directly to
+`agy acp`. For Codex and Claude Code it talks to the adapter, which in turn runs the agent.
+The commands join the holder on a named pipe that only your user on
 this machine can open. The name of the pipe comes from the task and its folder, and Windows gives a name out once, so there is
 never more than one holder for a task, however many shells try at the same time.
 

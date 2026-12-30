@@ -9,7 +9,7 @@ all.
 ## start
 
 ```sh
-legatus start build-fix --set model=large --env TMP=D:/work/tmp "Find out why the build fails." -- agy acp
+legatus start build-fix "Why might a build fail on a warning? Answer in one sentence without tools." -- agy acp
 ```
 
 This starts the agent in the folder you are in and gives it its first words. It comes back as soon as the agent has them, and
@@ -19,16 +19,19 @@ prints the agent's own name for the conversation:
 build-fix: it works, session 7c1fe0f2-88a5-4a4e-9a39-0c53a8a8a2a1
 ```
 
-What stands behind `--` is the command that starts the agent, with whatever it takes, just as you would type it. Between the
-name and the first words you can say more, in any order:
+What stands behind `--` is the command that starts the agent. Antigravity accepts `agy acp` directly. For Codex or
+Claude Code, start [the corresponding adapter](../README.md#run-codex-claude-code-or-antigravity) there instead.
+Between the name and the first words you can say more, in any order:
 
 - `--session ID` goes on with a conversation that the agent had earlier, instead of a new one.
 - `--profile NAME` selects the client name this agent sees during ACP initialization. The default is `legatus`.
 - `--set OPTION=VALUE` sets something that the agent offers over ACP, such as its model. You can give the value or the name that
   the agent shows for it, in small or capital letters. The option's own name has to be written as the agent writes it.
   Afterwards Legatus looks at what the agent says the option is. If that isn't what you wanted, nothing is started. An option
-  the agent doesn't have is a quick way to see all it offers: `--set ?=?` ends with the list.
-- `--env NAME=VALUE` gives the agent a variable in its environment.
+  the agent doesn't have is a quick way to see all it offers. `--set "?=?"` ends with the list.
+  For example, use `--set model=opus --set effort=high` with Claude Code or
+  `--set model=gpt-6.3-astra --set reasoning_effort=high` with Codex.
+- `--env NAME=VALUE` gives the agent a variable in its environment, for example `--env LOG_LEVEL=debug`.
 
 You can use `--set` and `--env` as often as you need, and both stay with the agent. Whenever it is taken up again, by whomever,
 it has the same folder, options and variables. All other variables are those of the shell that takes it up. We never write those
@@ -48,7 +51,7 @@ If your hooks distinguish launchers by name, put a profile in `~/.legatus/config
 client_name = "Build runner"
 ```
 
-Use `legatus start build-fix --profile worker "Check the build" -- agy acp`. The environment variable
+Put `--profile worker` just after `build-fix` in the [start example](#start). The environment variable
 `LEGATUS_WORKER_CLIENT_NAME` overrides the setting. Legatus keeps the chosen name for subsequent turns of this task.
 
 ## Chat providers

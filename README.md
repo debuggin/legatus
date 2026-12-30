@@ -1,8 +1,9 @@
 # Legatus
 
-Legatus lets you talk to a coding agent or a chat model from any shell with four commands, `start`, `say`, `wait`
-and `stop`. It speaks [ACP](https://agentclientprotocol.com), the Agent Client Protocol, to local agents and uses the
-OpenAI Chat Completions and Anthropic Messages APIs for models served over HTTP.
+Legatus runs the command-line agents Codex, Claude Code and Antigravity (`agy`), and any other agent that speaks
+[ACP](https://agentclientprotocol.com), the Agent Client Protocol. It also talks to chat models over HTTP through
+the OpenAI Chat Completions and Anthropic Messages APIs. You use the same four commands from any shell to talk to
+either kind of helper, `start`, `say`, `wait` and `stop`.
 
 It is for you if you hand work to agents from scripts, or from another agent, and don't want to choose between waiting until
 an agent has gone the whole wrong way and killing it. You can add the sentence you forgot, you get its last words when it's
@@ -13,7 +14,8 @@ A *legatus* was an envoy of Rome, who carried words there and brought the answer
 
 ## Start it
 
-You need Windows, Git and Rust 1.101 or newer. Rust in turn needs the workload *Desktop development with C++* of Visual Studio
+**Legatus runs on Windows only.** It doesn't yet run on Linux or macOS.
+You need Git and Rust 1.101 or newer. Rust in turn needs the workload *Desktop development with C++* of Visual Studio
 Build Tools, for the libraries of Windows. If Cargo says that `trim-paths` is required, your Rust is too old:
 `rustup update stable`.
 
@@ -24,15 +26,66 @@ cargo build --release --all-targets
 target/release/legatus install
 ```
 
-`install` puts the program into the folder `.legatus` in your home, and it runs from there. You can build, move or delete the
-folder you cloned without it noticing. Where these pages say `legatus`, type `~/.legatus/legatus`, or add that folder to your
-`PATH`. In the Command Prompt it is `%USERPROFILE%\.legatus\legatus`.
+`install` puts the program in `~/.legatus`, and it runs from there. You can build, move or delete the folder you cloned
+without it noticing. Where these pages say `legatus`, type `~/.legatus/legatus` or add `~/.legatus` to your `PATH`.
+Here and below, `~` means your home folder. Write out its full path if your shell doesn't expand `~`.
+
+## Run Codex, Claude Code or Antigravity
+
+Install the agent you want and sign in with its own command-line program. Run the commands below in the folder
+where you want it to work. For Codex and Claude Code you'll also need Node.js 22 or newer and npm. The examples
+install the ACP adapters once in a folder called `adapters` beside your working folder. If you keep them elsewhere,
+replace `../adapters` in both commands with the path to that folder.
+
+### Codex
+
+Set `CODEX_PATH` in your shell to the full path of the Codex executable (version 0.166.0 or newer).
+We tried [codex-acp](https://github.com/agentclientprotocol/codex-acp) 2.18.0.
+
+```sh
+npm install --prefix ../adapters --omit=optional --ignore-scripts @agentclientprotocol/codex-acp@2.18.0
+legatus start codex-sum --set model=gpt-6.3-astra --set reasoning_effort=high "What is 13 plus 8? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/codex-acp/dist/index.js
+legatus wait codex-sum
+```
+
+### Claude Code
+
+Set `CLAUDE_CODE_EXECUTABLE` in your shell to the full path of the Claude Code executable (version 2.1.327 or newer).
+We tried [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) 0.120.1.
+
+```sh
+npm install --prefix ../adapters --omit=optional --ignore-scripts @agentclientprotocol/claude-agent-acp@0.120.1
+legatus start claude-sum --set model=opus --set effort=high "What is 12 plus 5? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
+legatus wait claude-sum
+```
+
+### Antigravity
+
+Antigravity speaks ACP itself. With `agy` on your `PATH`, you need no adapter.
+
+```sh
+legatus start agy-sum --set model=gemini-4-neon --set thought_level=medium "What is 7 plus 8? Reply with the number only." -- agy acp
+legatus wait agy-sum
+```
+
+### Choose a model and effort
+
+Leave out both `--set` options to use the agent's defaults. To see what your agent offers, replace them with
+`--set "?=?"`. The command stops with a list of options and values. All three take `model`. For effort,
+Codex takes `reasoning_effort`, Claude Code takes `effort` and Antigravity takes `thought_level`.
+
+### Speak to an agent while it works
+
+We tried all three on Windows. With Codex and Claude Code, `say` uses the adapter's steering extension to reach
+a turn already in progress. With Claude Code, a prompt can finish while a background command is still running.
+Legatus then closes the session and ends that command, so avoid this combination for work that depends on
+background commands.
 
 Now give an agent something to do, in the folder in which it should work. `build-fix` is a name you choose, and what stands
 behind `--` is the command that starts the agent. Here that is Antigravity's:
 
 ```sh
-legatus start build-fix "Find out why the build fails and repair it." -- agy acp
+legatus start build-fix "Why might a build fail on a warning? Answer in one sentence without tools." -- agy acp
 legatus say build-fix "The compiler was updated yesterday, look there first."
 legatus wait build-fix
 legatus stop build-fix
@@ -131,12 +184,6 @@ it kept of your agents stays in `~/.legatus/agents` until you delete it.
 - Nobody sits in front of an agent that was started like this. What it may do is decided by its own settings, and if it asks for
   permission all the same, the answer is no. `wait` tells you what it asked for.
 - It sets no limits of its own. An agent may work for days, and `wait` waits for days.
-
-We tried Antigravity, [Codex ACP](https://github.com/agentclientprotocol/codex-acp) 2.18.0 and
-[Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp) 0.120.1 on Windows.
-With Codex, `say` uses the adapter's steering extension to reach a running turn. With Claude Code, a prompt can finish
-while a background command is still running. Legatus then closes the session and ends that command, so avoid this
-combination for work that depends on background commands.
 
 ## How fast it is
 

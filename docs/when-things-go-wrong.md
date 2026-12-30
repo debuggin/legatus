@@ -9,6 +9,10 @@ what you see.
 do with the agent's own program, because Legatus never signs in for you. Or it doesn't speak ACP with the arguments you gave it.
 Then its log has what it said instead.
 
+For Codex or Claude Code, check that `node` is on your `PATH` and the adapter path is right for the folder where you
+ran `start`. Check that `CODEX_PATH` or `CLAUDE_CODE_EXECUTABLE` points to the agent itself. For Antigravity,
+check that you gave `agy` the `acp` argument. See the [three working examples](../README.md#run-codex-claude-code-or-antigravity).
+
 If `start` doesn't come back at all, the agent hasn't answered yet. Some take a while the first time. If you don't want to wait
 any longer, `legatus stop` from another shell ends it.
 
