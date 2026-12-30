@@ -29,6 +29,7 @@ use agent_client_protocol::v1::schema::{
 use agent_client_protocol::{
     Agent, Client, Error, ErrorCode, JsonRpcRequest, JsonRpcResponse, Lines, on_receive_notification, on_receive_request,
 };
+use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
@@ -352,8 +353,7 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     });
 
     let mut record = None;
-    let gone = Arc::new(AtomicBool::new(false));
-    let pipes = lines(input, output, log, tell.clone(), gone.clone());
+    let (pipes, finish) = lines(input, output, log, tell.clone());
     let spoken = if claude {
         claude::converse(pipes, held, events, starter, &mut record).await
     } else if codex::is_server(&order.agent) {
@@ -362,12 +362,13 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
         acp(pipes, held, tell, events, starter, &mut record).await
     };
 
+    let gone = finish.await;
     // An interrupt stops generation. Claude may still be waiting for background processes even with stdin closed.
-    if claude && (spoken.is_err() || record.as_ref().is_some_and(|r| r.ended == "cancelled")) {
+    if claude && !gone && (spoken.is_err() || record.as_ref().is_some_and(|r| r.ended == "cancelled")) {
         system::end_family(Some(held.job), &held.mark).map_err(|why| why.to_string())?;
     }
     // Who has closed its output has ended, or is about to, since its input is closed now as well.
-    let status = if gone.load(Ordering::Relaxed) { Some((&mut end).await) } else { None };
+    let status = if gone { Some((&mut end).await) } else { None };
     let waited = status.is_some();
     let why = match (status, spoken) {
         (Some(Ok(Ok(status))), _) => Some(format!("the agent ended before its turn did ({status})")),
@@ -761,8 +762,8 @@ struct Pipes {
     from: futures::stream::BoxStream<'static, io::Result<String>>,
 }
 
-/// The agent's two pipes as lines, each also written to the log with its time in milliseconds. `gone` tells that the agent has closed its output.
-fn lines(input: ChildStdin, output: ChildStdout, log: File, tell: Events, gone: Arc<AtomicBool>) -> Pipes {
+/// The protocol borrows the output until it returns. Then the holder can finish reading it.
+fn lines(input: ChildStdin, output: ChildStdout, log: File, tell: Events) -> (Pipes, impl Future<Output = bool>) {
     // The agent's work is worth more than the log of it, so a full disk doesn't end the turn.
     let told = AtomicBool::new(false);
     let log = Arc::new(move |sign: char, line: &str| {
@@ -779,27 +780,72 @@ fn lines(input: ChildStdin, output: ChildStdout, log: File, tell: Events, gone: 
         input.flush().await?;
         Ok((input, log))
     });
-    let from = futures::stream::unfold((BufReader::new(output), log, gone), async move |(mut output, log, gone)| {
+    let from = futures::stream::unfold((BufReader::new(output), log), async move |(mut output, log)| {
         let mut line = Vec::new();
         match output.read_until(b'\n', &mut line).await {
-            Ok(0) => {
-                gone.store(true, Ordering::Relaxed);
-                None
-            }
+            Ok(0) => None,
             Ok(_) => {
                 let line = String::from_utf8_lossy(&line).trim_end().to_owned();
                 log('<', &line);
-                Some((Ok(line), (output, log, gone)))
+                Some((Ok(line), (output, log)))
             }
-            Err(why) => Some((Err(why), (output, log, gone))),
+            Err(why) => Some((Err(why), (output, log))),
         }
     });
-    Pipes { to: Box::pin(to), from: Box::pin(from) }
+    // A failed write or flush ends the protocol, but the agent's last words may still be in
+    // the other pipe. Keep the same stream, including any partially read line, through EOF.
+    let broken = Arc::new(AtomicBool::new(false));
+    let failed = broken.clone();
+    let to = to.sink_map_err(move |why: io::Error| {
+        failed.store(why.kind() == io::ErrorKind::BrokenPipe, Ordering::Relaxed);
+        why
+    });
+    let output = Arc::new(tokio::sync::Mutex::new(Box::pin(from.fuse())));
+    let mut reader = output.clone().try_lock_owned().expect("the protocol is the first reader");
+    let from = futures::stream::poll_fn(move |cx| reader.poll_next_unpin(cx));
+    let finish = async move {
+        let mut output = output.lock().await;
+        if broken.load(Ordering::Relaxed) {
+            while let Some(Ok(_)) = output.next().await {}
+        }
+        output.is_done()
+    };
+    (Pipes { to: Box::pin(to), from: Box::pin(from) }, finish)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_input_does_not_hide_the_agents_last_line_or_exit() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            // This very test program can give us one line and exit without ever reading its input.
+            let name = "holder::tests::the_last_message_is_kept_whole";
+            let mut agent = tokio::process::Command::new(env::current_exe().unwrap())
+                .args(["--list", "--exact", name])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let input = agent.stdin.take().unwrap();
+            let output = agent.stdout.take().unwrap();
+            assert!(agent.wait().await.unwrap().success());
+
+            // The first write fails before the first read. A protocol can now drop both pipes.
+            let path = env::temp_dir().join(format!("legatus-pipes-{}.log", std::process::id()));
+            let log = File::create_new(&path).unwrap();
+            let (tell, _) = mpsc::unbounded_channel();
+            let (mut pipes, finish) = lines(input, output, log, tell);
+            let failure = pipes.to.send("hello".into()).await.unwrap_err();
+            assert_eq!(failure.kind(), io::ErrorKind::BrokenPipe);
+            drop(pipes);
+            let gone = finish.await;
+            let contents = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert!(gone && contents.contains(&format!(" < {name}")), "{contents}");
+        });
+    }
 
     fn said(text: &str, id: Option<&str>) -> SessionUpdate {
         SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)).message_id(id.map(MessageId::new)))
