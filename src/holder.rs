@@ -128,6 +128,9 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     })?;
     // From here on the task is this holder's alone.
     let previous = place.read()?;
+    if previous.as_ref().is_some_and(Record::pending_batch) {
+        return Err("this batch still needs wait to collect its results".into());
+    }
     if order.chat.is_some() {
         let (tell, events) = mpsc::unbounded_channel();
         let (end, ended) = oneshot::channel();

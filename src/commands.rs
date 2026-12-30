@@ -146,7 +146,11 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
         environment: settings.environment,
         words: Some(words.into()),
     };
-    let (session, _) = launch(&place, &order).map_err(|why| format!("{task}: {why}"))?;
+    let (session, process) = launch(&place, &order).map_err(|why| format!("{task}: {why}"))?;
+    if order.chat.is_some_and(|chat| chat.batch.is_some()) {
+        until_gone(&process)?;
+        return print(&format!("{task}: submitted batch {session}"));
+    }
     print(&format!("{task}: it works, session {session}"))
 }
 
@@ -167,6 +171,9 @@ pub fn say(task: &str, parts: &[&str]) -> Result<()> {
             holder.until_gone()?;
         }
         let kept = place.read()?.ok_or_else(|| unknown(task))?;
+        if kept.chat.as_ref().is_some_and(|chat| chat.batch.is_some()) {
+            return Err(format!("{task}: a batch cannot take more messages"));
+        }
         match again(&place, kept, Some(&words), files.as_deref()) {
             Ok((session, _)) => return print(&format!("{task}: it had ended and works again, session {session}")),
             // Somebody else has just taken it up again, and that one gets the words.
@@ -188,7 +195,10 @@ pub fn wait(task: &str) -> Result<()> {
         }
         holder.until_gone()?;
     }
-    let kept = settle(&place)?.ok_or_else(|| unknown(task))?;
+    let mut kept = settle(&place)?.ok_or_else(|| unknown(task))?;
+    if kept.pending_batch() {
+        kept = crate::api::batch::collect(&place, &kept)?;
+    }
     for note in &kept.notes {
         eprintln!("{task}: {note}");
     }
@@ -218,6 +228,10 @@ pub fn stop(task: &str, now: bool) -> Result<()> {
     // What an agent leaves open that does not answer, its guard ends with a new one. Nobody has to wait for that.
     let kept = if forced { place.read()? } else { settle(&place)? };
     match kept {
+        Some(kept) if kept.pending_batch() => {
+            crate::api::batch::cancel(&place, &kept)?;
+            print(&format!("{task}: cancellation requested, use wait to collect results"))
+        }
         Some(kept) if kept.open && !forced => {
             Err(format!("{task}: no agent runs any more, but its turn is still open in session {}", kept.session))
         }

@@ -1,4 +1,5 @@
 //! An API conversation belongs to the local task. Each request carries the earlier turns.
+pub mod batch;
 mod claude;
 mod config;
 mod models;
@@ -24,6 +25,8 @@ use config::Provider;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Chat {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch: Option<batch::Batch>,
     provider: String,
     pub model: Option<String>,
     pub ending: Option<String>,
@@ -41,7 +44,7 @@ struct Message {
 
 impl Chat {
     pub fn new(provider: &str) -> Self {
-        Self { provider: provider.to_owned(), model: None, ending: None, effort: None, messages: Vec::new() }
+        Self { provider: provider.to_owned(), model: None, ending: None, effort: None, messages: Vec::new(), batch: None }
     }
 }
 
@@ -95,23 +98,15 @@ pub async fn run(
         return Err("the conversation contains the provider key".into());
     }
     let new = order.session.is_none();
-    let log = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(new)
-        .append(!new)
-        .open(place.file("log"))
-        .map_err(|why| format!("log: {why}"))?;
+    let mut api = Api::new(&place, provider, new, Some(progress))?;
     if new {
         File::create(place.file("err")).map_err(|why| format!("err: {why}"))?;
     }
-    let client = Client::builder()
-        .user_agent(concat!("legatus/", env!("CARGO_PKG_VERSION")))
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .build()
-        .map_err(network)?;
-    let mut api = Api { provider, client, progress, log };
+    let batch = if chat.batch.is_some() {
+        Some(api.submit(&mut chat, order.words.as_deref().unwrap()).await.map_err(|why| api.provider.redact(&why))?)
+    } else {
+        None
+    };
     let mut record = Record {
         agent: vec![],
         folder: order.folder,
@@ -131,6 +126,10 @@ pub async fn run(
     };
     let save = |record: &Record| place.write(record).map_err(|why| format!("record: {why}"));
     save(&record)?;
+    if let Some(id) = batch {
+        starter.report(Ok(id));
+        return Ok(());
+    }
     starter.report(Ok(record.session.clone()));
     let mut pending = VecDeque::from([(order.words.expect("a chat message"), order.files)]);
     while let Some((words, files)) = pending.pop_front() {
@@ -185,11 +184,27 @@ pub async fn run(
 struct Api {
     provider: Provider,
     client: Client,
-    progress: watch::Sender<String>,
+    progress: Option<watch::Sender<String>>,
     log: File,
 }
 
 impl Api {
+    fn new(place: &Place, provider: Provider, new: bool, progress: Option<watch::Sender<String>>) -> Result<Self> {
+        let log = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(new)
+            .append(!new)
+            .open(place.file("log"))
+            .map_err(|why| format!("log: {why}"))?;
+        let client = Client::builder()
+            .user_agent(concat!("legatus/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()
+            .map_err(network)?;
+        Ok(Self { provider, client, progress, log })
+    }
     fn log(&mut self, entry: Value) -> Result<()> {
         let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
         writeln!(self.log, "{time} {}", self.provider.redact(&entry.to_string())).map_err(|why| format!("log: {why}"))
@@ -204,7 +219,7 @@ impl Api {
         // Retry-After is measured in seconds. Start with one unit and double only this request's delay.
         let mut delay = Duration::from_secs(1);
         loop {
-            let response = request.try_clone().expect("a buffered request").send().await.map_err(network)?;
+            let response = request.try_clone().ok_or("invalid HTTP request")?.send().await.map_err(network)?;
             let status = response.status();
             if status.is_success() {
                 return Ok(response);
@@ -223,9 +238,15 @@ impl Api {
             let why = if retry.is_some() { "Retry-After" } else { "backoff" };
             let note = format!("waiting {wait:?} ({why}): {reason}");
             self.log(json!({"waiting":note}))?;
-            self.progress.send_replace(note + "\n");
+            if let Some(progress) = &self.progress {
+                progress.send_replace(note + "\n");
+            } else {
+                eprintln!("{note}");
+            }
             tokio::time::sleep(wait).await;
-            self.progress.send_replace(String::new());
+            if let Some(progress) = &self.progress {
+                progress.send_replace(String::new());
+            }
             delay = delay.saturating_mul(2);
         }
     }

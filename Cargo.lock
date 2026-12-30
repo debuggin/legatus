@@ -1043,6 +1043,7 @@ dependencies = [
  "sse-stream",
  "tiny_http",
  "tokio",
+ "tokio-util",
  "toml",
  "windows-sys 0.101.0",
 ]

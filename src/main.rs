@@ -23,6 +23,8 @@ legatus start TASK [--session ID] [--set OPTION=VALUE]... [--env NAME=VALUE]... 
     environment that has this variable whenever the agent is taken up again; it is kept in a file, so name no key
 legatus start TASK WORDS --with PROVIDER [--model ID] [--effort LEVEL] [--ends-with TEXT] [FILE ...]
     asks a chat model from config.toml, appending the contents of each file (- reads standard input)
+legatus start TASK --batch FILE.jsonl --with PROVIDER [--model ID] [--effort LEVEL]
+    submits named prompts together. wait collects the answers into files and stop asks the provider to cancel
 legatus say TASK WORDS [--files FILE ...]
     says something to it, also while it works; one that has ended is taken up again in its conversation and folder
 legatus wait TASK
@@ -88,11 +90,20 @@ fn main() -> ExitCode {
                             _ => break,
                         };
                     }
-                    api::files(files).and_then(|files| {
-                        settings.files = files;
+                    if rest[0] == "--batch" {
+                        if at != 2 || !files.is_empty() || chat.ending.is_some() {
+                            return misused();
+                        }
+                        chat.batch = Some(Default::default());
                         settings.chat = Some(chat);
-                        commands::start(task, settings, &rest[..at].join(" "), &[])
-                    })
+                        commands::start(task, settings, rest[1], &[])
+                    } else {
+                        api::files(files).and_then(|files| {
+                            settings.files = files;
+                            settings.chat = Some(chat);
+                            commands::start(task, settings, &rest[..at].join(" "), &[])
+                        })
+                    }
                 }
                 _ => return misused(),
             }
