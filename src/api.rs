@@ -103,7 +103,8 @@ pub async fn run(
         File::create(place.file("err")).map_err(|why| format!("err: {why}"))?;
     }
     let batch = if chat.batch.is_some() {
-        Some(api.submit(&mut chat, order.words.as_deref().unwrap()).await.map_err(|why| api.provider.redact(&why))?)
+        let path = order.folder.join(order.words.as_deref().unwrap());
+        Some(api.submit(&mut chat, &path).await.map_err(|why| api.provider.redact(&why))?)
     } else {
         None
     };

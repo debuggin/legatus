@@ -38,7 +38,7 @@ struct Question {
     prompt: String,
 }
 
-fn questions(path: &str) -> Result<Vec<Question>> {
+fn questions(path: &std::path::Path) -> Result<Vec<Question>> {
     let mut names = BTreeSet::new();
     let mut questions = Vec::new();
     for (index, line) in fs::read_to_string(path).map_err(|e| format!("batch file: {e}"))?.lines().enumerate() {
@@ -77,7 +77,7 @@ impl Api {
         format!("{}/{path}", self.provider.url)
     }
 
-    pub(super) async fn submit(&mut self, chat: &mut Chat, path: &str) -> Result<String> {
+    pub(super) async fn submit(&mut self, chat: &mut Chat, path: &std::path::Path) -> Result<String> {
         let questions = questions(path)?;
         if questions.iter().any(|q| q.name.contains(&self.provider.key) || q.prompt.contains(&self.provider.key)) {
             return Err("batch contains the provider key".into());
