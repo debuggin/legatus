@@ -242,6 +242,35 @@ fn tasks_share_one_discovery_even_during_a_cold_start() {
 }
 
 #[test]
+fn cache_follows_the_base_url_across_provider_names_and_key_rotation() {
+    let api = Api::new("addresses");
+    api.start("first", "hi");
+    api.models(json!([{"id":"spring"}]));
+    api.chat(answer("stop", "ok"));
+    succeeds(&api.place.run(&["wait", "first"]));
+
+    let path = api.place.file("config", "toml");
+    let settings = fs::read_to_string(&path).unwrap().replace("providers.sample", "providers.other");
+    fs::write(&path, settings).unwrap();
+    let mut second = api.command(&["start", "second", "hi", "--with", "other"]);
+    succeeds(&second.env("SAMPLE_CREDENTIAL", "rotated-value").output().unwrap());
+    let mut req = api.server.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    assert_eq!(req.url(), "/v1/chat/completions");
+    assert!(req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == "Bearer rotated-value"));
+    let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
+    assert_eq!(body["model"], "spring");
+    reply(req, 200, answer("stop", "ok"), None);
+    succeeds(&api.place.run(&["wait", "second"]));
+
+    let other = format!("http://{}/v2", api.server.server_addr());
+    succeeds(&api.command(&["start", "third", "hi", "--with", "other"]).env("LEGATUS_OTHER_URL", other).output().unwrap());
+    reply(api.receive("/v2/models"), 200, json!({"data":[{"id":"summer"}]}), None);
+    reply(api.receive("/v2/chat/completions"), 200, answer("stop", "ok"), None);
+    succeeds(&api.place.run(&["wait", "third"]));
+    assert_eq!(api.place.record("third")["chat"]["model"], "summer");
+}
+
+#[test]
 fn conversation_uses_live_limits_and_counts_and_keeps_no_key() {
     let api = Api::new("chat");
     fs::write(api.place.folder.join("part"), "one").unwrap();
