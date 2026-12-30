@@ -6,7 +6,7 @@ impl Api {
         let api = Self::new(name);
         let path = api.place.file("config", "toml");
         let settings = fs::read_to_string(&path).unwrap().replace("openai", "anthropic");
-        fs::write(path, settings + "effort = 'medium'\n").unwrap();
+        fs::write(path, settings).unwrap();
         api
     }
 
@@ -29,7 +29,7 @@ impl Api {
 
     fn submit(&self) -> Child {
         fs::write(self.place.folder.join("jobs"), "{\"name\":\"one\",\"prompt\":\"a\"}\n{\"name\":\"two\",\"prompt\":\"b\"}\n").unwrap();
-        self.spawn(&["start", "b", "--batch", "jobs", "--with", "sample"])
+        self.spawn(&["start", "b", "--batch", "jobs", "--with", "sample", "--effort", "medium"])
     }
 }
 
@@ -85,7 +85,7 @@ fn claude_wait_cutoff_and_refusal() {
     reply(api.claude_request("/v1/messages"), 429, json!({"error":{"message":"busy"}}), Some("0"));
     let mut req = api.claude_request("/v1/messages");
     let sent: Value = serde_json::from_reader(req.as_reader()).unwrap();
-    assert_eq!(sent["output_config"]["effort"], "high");
+    assert!(sent["output_config"].get("effort").is_none());
     reply(req, 200, json!({"content":[{"type":"text","text":"part"}],"stop_reason":"max_tokens"}), None);
     let out = api.place.run(&["wait", "c"]);
     assert_eq!(text(&out.stdout), "part");

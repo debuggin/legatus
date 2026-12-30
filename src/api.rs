@@ -84,12 +84,6 @@ pub async fn run(
         order.chat.expect("an API order")
     };
     let provider = Provider::read(&chat.provider)?;
-    if chat.model.is_none() {
-        chat.model.clone_from(&provider.model);
-    }
-    if chat.effort.is_none() {
-        chat.effort.clone_from(&provider.effort);
-    }
     if chat.messages.iter().any(|m| m.contains(&provider.key))
         || [Some(&chat.provider), chat.model.as_ref(), chat.ending.as_ref(), chat.effort.as_ref()]
             .into_iter()

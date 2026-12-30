@@ -346,13 +346,14 @@ fn overrides_and_strict_settings() {
     let error = fails(&api.command(&["start", "bad", "hi", "--with", "sample"]).output().unwrap());
     assert!(error.contains("line 2") && error.contains("env") && !error.contains(TOKEN), "{error}");
     api.configure("https://example.invalid", true);
-    let mut settings = fs::read_to_string(&config).unwrap().replace("openai", "other");
-    settings.push_str("model = 'wrong'\nlimit = 1\n");
+    let settings = fs::read_to_string(&config).unwrap().replace("openai", "other");
+    for removed in ["model = 'wrong'", "effort = 'low'", "[agents.worker]\nclient_name = 'someone'"] {
+        fs::write(&config, format!("{settings}{removed}\n")).unwrap();
+        let error = fails(&api.command(&["start", "bad", "hi", "--with", "sample"]).output().unwrap());
+        assert!(error.contains("line 6") && error.contains("unknown setting"), "{error}");
+    }
     fs::write(&config, &settings).unwrap();
-    let error = fails(&api.command(&["start", "bad", "hi", "--with", "sample"]).output().unwrap());
-    assert!(error.contains("line 7"), "{error}");
-    fs::write(&config, settings.replace("limit = 1\n", "")).unwrap();
-    for model in ["a", "b"] {
+    for model in ["unspecified", "b"] {
         let mut cmd = api.command(&["start", model, "hi", "--with", "sample"]);
         cmd.env_remove("SAMPLE_CREDENTIAL")
             .env("LEGATUS_SAMPLE_KIND", "openai")
@@ -364,8 +365,10 @@ fn overrides_and_strict_settings() {
             cmd.args(["--model", "b"]);
         }
         succeeds(&cmd.output().unwrap());
-        if model == "a" {
+        if model == "unspecified" {
             api.models(json!([{"id":"a"},{"id":"b"}]));
+            assert!(fails(&api.place.run(&["wait", model])).contains("choose a model with --model from: a, b"));
+            continue;
         }
         assert_eq!(api.chat(answer("stop", "ok"))["model"], model);
         succeeds(&api.place.run(&["wait", model]));

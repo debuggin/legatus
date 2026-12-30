@@ -25,8 +25,6 @@ struct Settings {
     url: Option<Spanned<String>>,
     key: Option<Key>,
     scan: Option<bool>,
-    model: Option<String>,
-    effort: Option<String>,
     #[serde(default)]
     prices: HashMap<String, Rates>,
 }
@@ -39,11 +37,9 @@ struct Key {
 
 pub(super) struct Provider {
     pub anthropic: bool,
-    pub effort: Option<String>,
     pub home: PathBuf,
     pub url: String,
     pub key: String,
-    pub model: Option<String>,
     pub private_words: Option<Vec<String>>,
 }
 
@@ -147,15 +143,7 @@ impl Provider {
         } else {
             None
         };
-        Ok(Self {
-            home,
-            url: url.trim_end_matches('/').to_owned(),
-            key,
-            private_words,
-            model: over("MODEL")?.or(settings.model),
-            anthropic,
-            effort: over("EFFORT")?.or(settings.effort),
-        })
+        Ok(Self { home, url: url.trim_end_matches('/').to_owned(), key, private_words, anthropic })
     }
 
     pub fn redact(&self, text: &str) -> String {
