@@ -12,7 +12,8 @@ use super::{Event, Held, Order, Pipes, Receipt, Record, Result, Starter};
 
 pub(super) fn is_server(command: &[String]) -> bool {
     matches!(command, [program, mode, ..] if mode == "app-server"
-        && Path::new(program).file_name().is_some_and(|name| name.eq_ignore_ascii_case("codex") || name.eq_ignore_ascii_case("codex.exe")))
+        && Path::new(program).file_name().is_some_and(|name|
+            ["codex", "codex.exe", "codex.cmd", "codex.bat"].iter().any(|candidate| name.eq_ignore_ascii_case(candidate))))
 }
 
 struct Server {

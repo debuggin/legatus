@@ -5,7 +5,7 @@ mod codex;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::process::{ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -298,7 +298,7 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     let Held { order, place, .. } = held;
     // A program that was named by a path from here is found again from here, wherever it is spoken to.
     env::set_current_dir(&order.folder).map_err(|why| format!("{}: {why}", order.folder.display()))?;
-    let mut command = Command::new(system::executable(&order.agent[0])?);
+    let mut command = Command::new(as_a_shell_finds(&order.agent[0], &order.environment));
     command.args(&order.agent[1..]).stdin(Stdio::piped()).stdout(Stdio::piped());
     command.envs(order.environment.iter().map(|(name, value)| (name, value)));
     let mut marks = env::var_os(system::AGENTS).unwrap_or_default();
@@ -388,6 +388,20 @@ async fn acp(
         .connect_with(Lines::new(pipes.to, pipes.from), async |agent| converse(&agent, held, tell, events, starter, record).await)
         .await
         .map_err(|why| told(&why))
+}
+
+/// Rust looks for programs that end in .exe alone, but many an agent is a script that npm has put into the path.
+fn as_a_shell_finds(name: &str, environment: &[(String, String)]) -> PathBuf {
+    let named = environment.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value.into());
+    let folders = named.or_else(|| env::var_os("PATH")).unwrap_or_default();
+    let endings = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    let own = Path::new(name).extension().map(|_| "");
+    let is_path = name.contains(['/', '\\', ':']);
+    let mut places = env::split_paths(&folders).flat_map(|folder| {
+        let endings = own.into_iter().chain(endings.split(';'));
+        endings.map(move |ending| folder.join(format!("{name}{ending}"))).collect::<Vec<_>>()
+    });
+    if is_path { name.into() } else { places.find(|place| place.is_file()).unwrap_or_else(|| name.into()) }
 }
 
 /// An agent that is not signed in says so in an error of its own.
@@ -739,6 +753,21 @@ fn lines(input: ChildStdin, output: ChildStdout, log: File, tell: Events, gone: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_npm_launcher_is_found_by_name() {
+        let folder = env::current_exe().unwrap().with_file_name(format!("legatus-path-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("codex.cmd");
+        File::create(&path).unwrap();
+        let environment = [("PATH".into(), folder.to_str().unwrap().into())];
+        for name in ["codex", "codex.cmd"] {
+            assert!(as_a_shell_finds(name, &environment).as_os_str().eq_ignore_ascii_case(path.as_os_str()));
+            assert!(codex::is_server(&[name.into(), "app-server".into()]));
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
 
     fn said(text: &str, id: Option<&str>) -> SessionUpdate {
         SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)).message_id(id.map(MessageId::new)))

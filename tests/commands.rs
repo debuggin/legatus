@@ -183,7 +183,6 @@ fn an_executable_is_found_on_the_agents_path() {
         succeeds(&place.run(&["start", "one", "--env", &path, "hello", "--", name]));
         assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard hello");
     }
-    assert!(fails(&place.run(&["start", "two", "hello", "--", "script.CMD"])).contains("batch file"));
 }
 
 #[test]
