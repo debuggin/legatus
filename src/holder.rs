@@ -1,10 +1,10 @@
-//! The holder: one process for each agent that works. It starts the agent, speaks ACP with it over the agent's standard input and output, and
+//! The holder: one process for each agent that works. It starts the agent, speaks with it over the agent's standard input and output, and
 //! serves the pipe on which the short commands join. It ends with the agent's turn, and takes along all that the agent started.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::process::{ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -136,6 +136,28 @@ struct Held {
     job: &'static system::Job,
     /// The agent has gone, and with it all that it had started.
     alone: Arc<AtomicBool>,
+}
+
+impl Held {
+    fn begin(&self, session: String) -> io::Result<Record> {
+        let order = &self.order;
+        let record = Record {
+            chat: None,
+            agent: order.agent.clone(),
+            client_name: order.client_name.clone(),
+            folder: order.folder.clone(),
+            session,
+            options: order.options.clone(),
+            environment: order.environment.clone(),
+            holder: std::process::id(),
+            open: true,
+            ended: String::new(),
+            words: String::new(),
+            notes: Vec::new(),
+        };
+        self.place.write(&record)?;
+        Ok(record)
+    }
 }
 
 async fn run(order: Order, starter: &mut Starter) -> Result<()> {
@@ -298,9 +320,48 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
 
     let mut record = None;
     let gone = Arc::new(AtomicBool::new(false));
-    let lines = lines(input, output, log, tell.clone(), gone.clone());
+    let pipes = lines(input, output, log, tell.clone(), gone.clone());
+    let spoken = acp(pipes, held, tell, events, starter, &mut record).await;
+
+    // Who has closed its output has ended, or is about to, since its input is closed now as well.
+    let status = if gone.load(Ordering::Relaxed) { Some((&mut end).await) } else { None };
+    let waited = status.is_some();
+    let why = match (status, spoken) {
+        (Some(Ok(Ok(status))), _) => Some(format!("the agent ended before its turn did ({status})")),
+        (_, Err(why)) => Some(why),
+        (_, Ok(())) => None,
+    };
+    let Some(mut record) = record else {
+        let why = why.unwrap_or_else(|| "it had no conversation".into());
+        return Err(format!("{why}; see {} and the file .err beside it", place.file("log").display()));
+    };
+    if let Some(why) = why
+        && record.open
+    {
+        record.ended = why;
+    }
+    // An agent may answer that a turn is over before it has written that down itself. Its own end comes now that its input is closed.
+    // Until then the turn counts as open: whoever is ended in between leaves it to the next one.
+    let over = !mem::replace(&mut record.open, true);
+    let written = place.write(&record);
+    if !waited {
+        end.await.map_err(|why| why.to_string())?.map_err(|why| format!("the agent's end cannot be waited for: {why}"))?;
+    }
+    record.open = !over;
+    let written = if over { written.and_then(|()| place.write(&record)) } else { written };
+    written.map_err(|why| format!("how the turn ended could not be written down: {why}"))
+}
+
+async fn acp(
+    pipes: Pipes,
+    held: &Held,
+    tell: Events,
+    events: mpsc::UnboundedReceiver<Event>,
+    starter: &mut Starter,
+    record: &mut Option<Record>,
+) -> Result<()> {
     let (updates, refusals) = (tell.clone(), tell.clone());
-    let spoken = Client
+    Client
         .v1()
         .name("legatus")
         .on_receive_notification(
@@ -318,37 +379,9 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
             },
             on_receive_request!(),
         )
-        .connect_with(lines, async |agent| converse(&agent, held, tell, events, starter, &mut record).await)
-        .await;
-
-    // Who has closed its output has ended, or is about to, since its input is closed now as well.
-    let status = if gone.load(Ordering::Relaxed) { Some((&mut end).await) } else { None };
-    let waited = status.is_some();
-    let why = match (status, spoken) {
-        (Some(Ok(Ok(status))), _) => Some(format!("the agent ended before its turn did ({status})")),
-        (_, Err(why)) => Some(told(&why)),
-        (_, Ok(())) => None,
-    };
-    let Some(mut record) = record else {
-        let why = why.unwrap_or_else(|| "it had no conversation".into());
-        return Err(format!("{why}; see {} and the file .err beside it", place.file("log").display()));
-    };
-    if let Some(why) = why
-        && record.open
-    {
-        record.ended = why;
-    }
-    // An agent may answer that a turn is over, and that the conversation is closed, before it has written that down itself, and nothing in ACP says
-    // when it has. Its own end does, and it comes by itself now that its input is closed. Until then the turn counts as open: whoever is ended in
-    // between leaves it to the next one.
-    let over = !mem::replace(&mut record.open, true);
-    let written = place.write(&record);
-    if !waited {
-        end.await.map_err(|why| why.to_string())?.map_err(|why| format!("the agent's end cannot be waited for: {why}"))?;
-    }
-    record.open = !over;
-    let written = if over { written.and_then(|()| place.write(&record)) } else { written };
-    written.map_err(|why| format!("how the turn ended could not be written down: {why}"))
+        .connect_with(Lines::new(pipes.to, pipes.from), async |agent| converse(&agent, held, tell, events, starter, record).await)
+        .await
+        .map_err(|why| told(&why))
 }
 
 /// Rust looks for programs that end in .exe alone, but many an agent is a script that npm has put into the path.
@@ -382,7 +415,7 @@ async fn converse(
     starter: &mut Starter,
     kept: &mut Option<Record>,
 ) -> std::result::Result<(), Error> {
-    let Held { order, place, left, .. } = held;
+    let Held { order, left, .. } = held;
     let mut early = Vec::new();
     let opened = {
         let mut opening = pin!(open(agent, order));
@@ -415,21 +448,7 @@ async fn converse(
         *kept = left.clone().map(|left| Record { open: false, ..left });
         return Ok(());
     };
-    let record = kept.insert(Record {
-        chat: None,
-        agent: order.agent.clone(),
-        client_name: order.client_name.clone(),
-        folder: order.folder.clone(),
-        session: session.to_string(),
-        options: order.options.clone(),
-        environment: order.environment.clone(),
-        holder: std::process::id(),
-        open: true,
-        ended: String::new(),
-        words: String::new(),
-        notes: Vec::new(),
-    });
-    place.write(record).map_err(Error::into_internal_error)?;
+    let record = kept.insert(held.begin(session.to_string()).map_err(Error::into_internal_error)?);
 
     let prompt = |words: String| {
         let tell = tell.clone();
@@ -679,15 +698,13 @@ impl Speech {
     }
 }
 
+struct Pipes {
+    to: Pin<Box<dyn futures::Sink<String, Error = io::Error> + Send>>,
+    from: futures::stream::BoxStream<'static, io::Result<String>>,
+}
+
 /// The agent's two pipes as lines, each also written to the log with its time in milliseconds. `gone` tells that the agent has closed its output.
-fn lines(
-    input: ChildStdin,
-    output: ChildStdout,
-    log: File,
-    tell: Events,
-    gone: Arc<AtomicBool>,
-) -> Lines<impl futures::Sink<String, Error = io::Error> + Send + 'static, impl futures::Stream<Item = io::Result<String>> + Send + 'static>
-{
+fn lines(input: ChildStdin, output: ChildStdout, log: File, tell: Events, gone: Arc<AtomicBool>) -> Pipes {
     // The agent's work is worth more than the log of it, so a full disk doesn't end the turn.
     let told = AtomicBool::new(false);
     let log = Arc::new(move |sign: char, line: &str| {
@@ -719,7 +736,7 @@ fn lines(
             Err(why) => Some((Err(why), (output, log, gone))),
         }
     });
-    Lines::new(Box::pin(to), Box::pin(from))
+    Pipes { to: Box::pin(to), from: Box::pin(from) }
 }
 
 #[cfg(test)]
