@@ -52,38 +52,43 @@ fn main() -> ExitCode {
         ["guard"] => return guard::guard(),
         ["help"] => commands::print(HELP),
         ["start", task, ref rest @ ..] => {
-            let (mut rest, mut settings) = (rest, Settings::default());
-            loop {
-                rest = match rest {
-                    ["--client-name", name, more @ ..] if !name.trim().is_empty() && !name.starts_with("--") => {
-                        settings.client_name = Some(*name);
-                        more
+            let mut settings = Settings::default();
+            // With --with, the words before the provider are literal even if they look like agent flags.
+            match rest.iter().position(|word| *word == "--") {
+                Some(at) => {
+                    let (mut words, agent) = (&rest[..at], &rest[at + 1..]);
+                    loop {
+                        words = match words {
+                            ["--client-name", name, more @ ..] if !name.trim().is_empty() && !name.starts_with("--") => {
+                                settings.client_name = Some(*name);
+                                more
+                            }
+                            [flag @ ("--model" | "--effort"), value, more @ ..] if !value.trim().is_empty() && !value.starts_with("--") => {
+                                settings.options.push((flag[2..].into(), (*value).into()));
+                                more
+                            }
+                            ["--session", id, more @ ..] => {
+                                settings.session = Some(*id);
+                                more
+                            }
+                            [which @ ("--set" | "--env"), pair, more @ ..] => {
+                                let Some((name, value)) = pair.split_once('=').filter(|(name, _)| !name.is_empty()) else {
+                                    return misused();
+                                };
+                                let all = if *which == "--set" { &mut settings.options } else { &mut settings.environment };
+                                all.push((name.to_owned(), value.to_owned()));
+                                more
+                            }
+                            [flag, ..] if flag.starts_with("--") => return misused(),
+                            _ => break,
+                        }
                     }
-                    [flag @ ("--model" | "--effort"), value, more @ ..] if !value.trim().is_empty() && !value.starts_with("--") => {
-                        settings.options.push((flag[2..].into(), (*value).into()));
-                        more
+                    if words.is_empty() || agent.is_empty() {
+                        return misused();
                     }
-                    ["--session", id, more @ ..] => {
-                        settings.session = Some(*id);
-                        more
-                    }
-                    [which @ ("--set" | "--env"), pair, more @ ..] => {
-                        let Some((name, value)) = pair.split_once('=').filter(|(name, _)| !name.is_empty()) else { return misused() };
-                        let all = if *which == "--set" { &mut settings.options } else { &mut settings.environment };
-                        all.push((name.to_owned(), value.to_owned()));
-                        more
-                    }
-                    [flag, ..] if flag.starts_with("--") && *flag != "--batch" => return misused(),
-                    _ => break,
+                    commands::start(task, settings, &words.join(" "), agent)
                 }
-            }
-            match rest.iter().position(|word| *word == "--").map(|at| (&rest[..at], &rest[at + 1..])) {
-                Some((words @ [_, ..], agent @ [_, ..])) => commands::start(task, settings, &words.join(" "), agent),
-                None if settings.client_name.is_none()
-                    && settings.session.is_none()
-                    && settings.options.is_empty()
-                    && settings.environment.is_empty() =>
-                {
+                None => {
                     let Some(at) = rest.iter().position(|word| *word == "--with") else { return misused() };
                     let Some((provider, mut files)) = rest[at + 1..].split_first() else { return misused() };
                     if at == 0 {
@@ -123,7 +128,6 @@ fn main() -> ExitCode {
                         })
                     }
                 }
-                _ => return misused(),
             }
         }
         ["say", task, ref words @ ..] if !words.is_empty() => commands::say(task, words),
