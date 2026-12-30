@@ -1,6 +1,7 @@
 //! The holder: one process for each agent that works. It starts the agent, speaks with it over the agent's standard input and output, and
 //! serves the pipe on which the short commands join. It ends with the agent's turn, and takes along all that the agent started.
 
+mod claude;
 mod codex;
 mod messages;
 
@@ -51,7 +52,7 @@ pub struct Order {
     /// Options of the conversation, such as the model, each with the value it is to have.
     pub options: Vec<(String, String)>,
     /// Variables that the agent gets beside those of whoever starts the holder.
-    pub environment: Vec<(String, String)>,
+    pub environment: Vec<(String, Option<String>)>,
     /// Without words the conversation is taken up only to end the turn that is still open in it.
     pub words: Option<String>,
     pub files: Option<String>,
@@ -206,6 +207,15 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     if left.is_some() {
         system::end_family(None, &place.mark()).map_err(|why| format!("what its last agent started may still run: {why}"))?;
     }
+    // Claude's running turn lives only in its process. No new prompt or process is needed to settle it.
+    if order.words.is_none() && claude::is_cli(&order.agent) {
+        let mut record = left.expect("an open turn");
+        record.open = false;
+        place.write(&record).map_err(|why| why.to_string())?;
+        starter.report(Ok(record.session));
+        guard.dismiss();
+        return Ok(());
+    }
     if order.session.is_none() {
         for file in ["log", "err"].map(|ending| place.file(ending)) {
             File::create(&file).map_err(|why| format!("{}: {why}", file.display()))?;
@@ -323,7 +333,17 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     env::set_current_dir(&order.folder).map_err(|why| format!("{}: {why}", order.folder.display()))?;
     let mut command = Command::new(as_a_shell_finds(&order.agent[0], &order.environment));
     command.args(&order.agent[1..]).stdin(Stdio::piped()).stdout(Stdio::piped());
-    command.envs(order.environment.iter().map(|(name, value)| (name, value)));
+    let claude = claude::is_cli(&order.agent);
+    if claude {
+        claude::configure(&mut command, order)?;
+    }
+    for (name, value) in &order.environment {
+        if let Some(value) = value {
+            command.env(name, value);
+        } else {
+            command.env_remove(name);
+        }
+    }
     let mut marks = env::var_os(system::AGENTS).unwrap_or_default();
     marks.push(&held.mark);
     command.env(system::AGENTS, marks);
@@ -346,12 +366,18 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     let mut record = None;
     let gone = Arc::new(AtomicBool::new(false));
     let pipes = lines(input, output, log, tell.clone(), gone.clone());
-    let spoken = if codex::is_server(&order.agent) {
+    let spoken = if claude {
+        claude::converse(pipes, held, events, starter, &mut record).await
+    } else if codex::is_server(&order.agent) {
         codex::converse(pipes, held, events, starter, &mut record).await
     } else {
         acp(pipes, held, tell, events, starter, &mut record).await
     };
 
+    // An interrupt stops generation. Claude may still be waiting for background processes even with stdin closed.
+    if claude && (spoken.is_err() || record.as_ref().is_some_and(|r| r.ended == "cancelled")) {
+        system::end_family(Some(held.job), &held.mark).map_err(|why| why.to_string())?;
+    }
     // Who has closed its output has ended, or is about to, since its input is closed now as well.
     let status = if gone.load(Ordering::Relaxed) { Some((&mut end).await) } else { None };
     let waited = status.is_some();
@@ -417,9 +443,9 @@ async fn acp(
 }
 
 /// Rust looks for programs that end in .exe alone, but many an agent is a script that npm has put into the path.
-fn as_a_shell_finds(name: &str, environment: &[(String, String)]) -> PathBuf {
-    let named = environment.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case("PATH")).map(|(_, value)| value.into());
-    let folders = named.or_else(|| env::var_os("PATH")).unwrap_or_default();
+fn as_a_shell_finds(name: &str, environment: &[(String, Option<String>)]) -> PathBuf {
+    let named = environment.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+    let folders = named.map_or_else(|| env::var_os("PATH"), |(_, value)| value.as_ref().map(Into::into)).unwrap_or_default();
     let endings = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
     let own = Path::new(name).extension().map(|_| "");
     let is_path = name.contains(['/', '\\', ':']);
@@ -807,7 +833,7 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let path = folder.join("codex.cmd");
         File::create(&path).unwrap();
-        let environment = [("PATH".into(), folder.to_str().unwrap().into())];
+        let environment = [("PATH".into(), Some(folder.to_str().unwrap().into()))];
         for name in ["codex", "codex.cmd"] {
             assert!(as_a_shell_finds(name, &environment).as_os_str().eq_ignore_ascii_case(path.as_os_str()));
             assert!(codex::is_server(&[name.into(), "app-server".into()]));

@@ -131,7 +131,7 @@ pub struct Settings<'a> {
     pub chat: Option<crate::api::Chat>,
     pub session: Option<&'a str>,
     pub options: Vec<(String, String)>,
-    pub environment: Vec<(String, String)>,
+    pub environment: Vec<(String, Option<String>)>,
 }
 
 pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Result<()> {

@@ -26,7 +26,7 @@ pub struct Record {
     /// The variables that were named for it at its start; it gets them again too, whoever takes it up. All others are those of whoever that is, and
     /// are not kept, since there may be keys among them.
     #[serde(default)]
-    pub environment: Vec<(String, String)>,
+    pub environment: Vec<(String, Option<String>)>,
     /// The process number of the holder.
     pub holder: u32,
     /// The agent works, or it went away before it had ended its turn and written that down.

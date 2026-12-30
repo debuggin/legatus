@@ -1,4 +1,4 @@
-//! Commands for Codex, ACP agents and chat APIs.
+//! Commands for Codex, Claude Code, ACP agents and chat APIs.
 
 mod api;
 mod commands;
@@ -17,13 +17,10 @@ use commands::Settings;
 type Result<T> = std::result::Result<T, String>;
 
 const HELP: &str = "\
-legatus start TASK [--client-name NAME] [--session ID] [--model ID] [--effort LEVEL] [--env NAME=VALUE]... WORDS -- codex app-server
-    starts Codex directly, using its own settings unless overridden. say steers a running turn
-legatus start TASK [--client-name NAME] [--session ID] [--model ID] [--effort LEVEL] [--set OPTION=VALUE]... [--env NAME=VALUE]... WORDS -- AGENT [ARGUMENTS]
-    --client-name sets the name sent to the agent at initialization
-    starts the agent in this folder and gives it its first words, with --session in a conversation it had before, with --set after
-    setting an option that it offers over ACP, such as model, to a value or to the name that it shows for one, and with --env in an
-    environment that has this variable whenever the agent is taken up again; it is kept in a file, so name no key
+legatus start TASK [--session ID] [--model ID] [--effort LEVEL] [--env NAME[=VALUE]]... WORDS -- AGENT [ARGUMENTS]
+    starts codex app-server, claude or an ACP agent such as agy acp in this folder. --session resumes a conversation
+    before WORDS, --client-name NAME sets the Codex or ACP client name and --set OPTION=VALUE sets an ACP option
+    --env NAME=VALUE sets a variable and --env NAME removes it, also on resume. Values go on disk, so give no keys
 legatus start TASK WORDS --with PROVIDER [--model ID] [--effort LEVEL] [--ends-with TEXT] [FILE ...]
     asks a chat model from config.toml, appending the contents of each file (- reads standard input)
 legatus start TASK --batch FILE.jsonl --with PROVIDER [--model ID] [--effort LEVEL]
@@ -73,12 +70,16 @@ fn main() -> ExitCode {
                                 settings.session = Some(*id);
                                 more
                             }
-                            [which @ ("--set" | "--env"), pair, more @ ..] => {
+                            ["--env", pair, more @ ..] if !pair.is_empty() && !pair.starts_with('=') && !pair.starts_with("--") => {
+                                let (name, value) = pair.split_once('=').map_or((*pair, None), |(name, value)| (name, Some(value.into())));
+                                settings.environment.push((name.into(), value));
+                                more
+                            }
+                            ["--set", pair, more @ ..] => {
                                 let Some((name, value)) = pair.split_once('=').filter(|(name, _)| !name.is_empty()) else {
                                     return misused();
                                 };
-                                let all = if *which == "--set" { &mut settings.options } else { &mut settings.environment };
-                                all.push((name.to_owned(), value.to_owned()));
+                                settings.options.push((name.to_owned(), value.to_owned()));
                                 more
                             }
                             [flag, ..] if flag.starts_with("--") => return misused(),
@@ -99,11 +100,11 @@ fn main() -> ExitCode {
                     let mut chat = api::Chat::new(provider);
                     loop {
                         files = match files {
-                            ["--model", model, more @ ..] => {
+                            ["--model", model, more @ ..] if !model.trim().is_empty() && !model.starts_with("--") => {
                                 chat.model = Some((*model).into());
                                 more
                             }
-                            ["--effort", effort, more @ ..] if !effort.is_empty() => {
+                            ["--effort", effort, more @ ..] if !effort.trim().is_empty() && !effort.starts_with("--") => {
                                 chat.effort = Some((*effort).into());
                                 more
                             }
