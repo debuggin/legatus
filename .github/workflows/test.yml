@@ -1,0 +1,80 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, platform: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+      - run: cargo fmt --all --check
+      - name: Get Gitleaks for the scan tests
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_windows_x64.zip -OutFile scan.zip
+          if ((Get-FileHash scan.zip).Hash -ne 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e') { throw 'Gitleaks checksum mismatch' }
+          "GITLEAKS_BIN=$PWD/gitleaks.exe" >> $env:GITHUB_ENV
+          & "$env:SystemRoot/System32/tar.exe" -xf scan.zip gitleaks.exe
+      - name: Build, test and pack
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
+          if ($env:TAG -and $env:TAG -cne "v$version") { throw "Expected tag v$version" }
+          cargo build --locked --all-targets
+          cargo test --locked --all-targets
+          cargo build --locked --release
+          Compress-Archive target/release/legatus.exe, LICENSE "legatus-$version-${{ matrix.platform }}.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: legatus-${{ matrix.platform }}
+          path: legatus-*-${{ matrix.platform }}.zip
+          if-no-files-found: error
+
+  install:
+    needs: build
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: legatus-${{ matrix.platform }}
+      - name: Install, ask the installed program and uninstall
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PATH = "$env:SystemRoot/System32"
+          $env:HOME = $env:USERPROFILE = "$PWD/home"
+          Expand-Archive legatus-*-${{ matrix.platform }}.zip -DestinationPath unpacked
+          ./unpacked/legatus.exe install
+          $program = "$env:USERPROFILE/.legatus/legatus.exe"
+          & $program --version
+          & $program help
+          & $program uninstall
+          if (Test-Path $program) { throw 'Legatus is still installed' }

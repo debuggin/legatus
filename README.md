@@ -1,5 +1,8 @@
 # Legatus
 
+[![Tests on main](https://github.com/debuggin/legatus/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/test.yml)
+[![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/legatus)](LICENSE)
+
 Legatus talks directly to Codex through its app-server, to Claude Code through its JSON stream and to Antigravity
 and other [ACP](https://agentclientprotocol.com) agents through the Agent Client Protocol. It talks to chat models over HTTP through
 the OpenAI Chat Completions and Anthropic Messages APIs. From any shell, you can use `start`, `read`, `say`, `wait` and
@@ -39,7 +42,7 @@ Build Tools, for the libraries of Windows. If Cargo says that `trim-paths` is re
 ```sh
 git clone https://github.com/debuggin/legatus.git
 cd legatus
-cargo build --release --all-targets
+cargo build --locked --release --all-targets
 target/release/legatus install
 ```
 
@@ -240,8 +243,10 @@ Most of what legatus does follows from burying them properly. A stop is somethin
 
 ## Build and test
 
-`cargo test` exercises the Rust stand-ins for Codex, Claude Code and ACP agents in `examples/` and a loopback chat server. It needs
+`cargo test --locked` exercises the Rust stand-ins for Codex, Claude Code and ACP agents in `examples/` and a loopback chat server. It needs
 Gitleaks on your PATH for the scan tests. It needs neither an account nor an outside service.
+
+On Windows x64 the workflow tests every push to `main`, then installs and removes the packaged program on a fresh machine.
 
 ## Licence
 

@@ -7,6 +7,12 @@ use std::process::Stdio;
 use place::{Place, agent, fails, succeeds, text, until};
 
 #[test]
+fn version_matches_the_package() {
+    let place = Place::new("version");
+    assert_eq!(succeeds(&place.run(&["--version"])), concat!("legatus ", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
 fn read_is_repeatable_across_prompts_and_turns_and_fresh_on_start() {
     let place = Place::new("read");
     let read = || succeeds(&place.run(&["read", "one"]));

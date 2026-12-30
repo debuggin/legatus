@@ -12,7 +12,7 @@ You speak of an agent by the name of its task, which you choose when you start i
 `-`, and begins with a letter or a digit. Legatus begins its own lines with that name and prints the agent's words as they came.
 A command returns 0 when it did what you asked. Otherwise it
 writes the reason to standard error and returns 1, or 2 when it can't tell which command you meant. `legatus help` lists them
-all.
+all. `legatus --version` prints the version of Legatus.
 
 ## start
 

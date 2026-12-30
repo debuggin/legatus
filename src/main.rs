@@ -39,6 +39,8 @@ legatus install
     puts this program into the folder .legatus in your home, also while agents work
 legatus uninstall
     takes it out of there again, and leaves what was kept of your agents
+legatus --version
+    shows the version of Legatus
 legatus help
 
 LEGATUS_HOME names the folder where all of them find an agent again; without it that is .legatus/agents in your home.";
@@ -50,6 +52,7 @@ fn main() -> ExitCode {
         ["hold"] => return holder::hold(),
         ["guard"] => return guard::guard(),
         ["help"] => commands::print(HELP),
+        ["--version"] => commands::print(concat!("legatus ", env!("CARGO_PKG_VERSION"))),
         ["start", task, ref rest @ ..] => {
             let mut settings = Settings::default();
             // With --with, the words before the provider are literal even if they look like agent flags.
