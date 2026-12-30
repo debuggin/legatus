@@ -119,7 +119,12 @@ fn claude_batch_survives_exit_and_collects_partial_results_after_cancel() {
     succeeds(&stop.wait_with_output().unwrap());
     let wait = api.spawn(&["wait", "b"]);
     reply(api.claude_request("/v1/messages/batches/batch_7"), 200, json!({"processing_status":"canceling"}), Some("0"));
-    reply(api.claude_request("/v1/messages/batches/batch_7"), 200, json!({"processing_status":"ended"}), None);
+    reply(
+        api.claude_request("/v1/messages/batches/batch_7"),
+        200,
+        json!({"processing_status":"ended","ended_at":"2024-03-01T00:00:00Z"}),
+        None,
+    );
     let success = json!({"custom_id":"one","result":{"type":"succeeded","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"leaf"}],"usage":{"input_tokens":3,"output_tokens":2}}}});
     let failure = json!({"custom_id":"two","result":{"type":"canceled"}});
     api.claude_request("/v1/messages/batches/batch_7/results")
@@ -132,6 +137,15 @@ fn claude_batch_survives_exit_and_collects_partial_results_after_cancel() {
     assert!(!dir.join("two.txt").exists());
     assert!(fails(&api.place.run(&["wait", "b"])).contains("two"));
     assert_eq!(api.log("b").matches("\"output_tokens\":2").count(), 1);
+    let usage = api
+        .place
+        .command(&["usage", "2024-03"])
+        .env("LEGATUS_SAMPLE_PRICES", r#"{"seed":{"batch_input":1,"batch_output":2}}"#)
+        .output()
+        .unwrap();
+    let printed = succeeds(&usage);
+    assert!(printed.contains("input=3 output=2") && printed.contains("$0.000007000"), "{printed}");
+    assert!(!succeeds(&api.place.run(&["usage", "2024-02"])).contains("seed"));
 }
 
 #[test]
@@ -182,4 +196,48 @@ fn usage_sums_a_utc_month_without_a_key() {
     let out = succeeds(&api.place.run(&["usage", &date]));
     assert!(out.contains("input=24") && out.contains("output=10") && out.contains("$0.000044"), "{out}");
     assert!(!succeeds(&api.place.run(&["usage", "2000-01"])).contains("seed"));
+}
+
+#[test]
+fn usage_includes_existing_chat_logs_once_even_after_resuming() {
+    let api = Api::new("legacy");
+    // A chat retained from before the usage command. UTC midnight separates the two replies.
+    let record = json!({"agent":[],"folder":api.place.folder,"session":"chat-123-456","options":[],"holder":1,"open":false,
+        "ended":"end_turn","words":"b","notes":[],"chat":{"provider":"sample","model":"seed","messages":[]}});
+    fs::write(api.place.file("old", "json"), record.to_string()).unwrap();
+    fs::write(api.place.file("old","log"),concat!(
+        "1709251199999 {\"answer\":\"a\",\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":3}}\n",
+        "1709251200000 {\"answer\":\"b\",\"usage\":{\"prompt_tokens\":12,\"prompt_tokens_details\":{\"cached_tokens\":4},\"completion_tokens\":5}}\n"
+    )).unwrap();
+    let feb = || succeeds(&api.place.run(&["usage", "2024-02"]));
+    assert!(feb().contains("input=17 output=3"));
+    succeeds(&api.command(&["say", "old", "go"]).output().unwrap());
+    api.models(json!([{"id":"seed"}]));
+    api.chat(answer("stop", "c"));
+    succeeds(&api.place.run(&["wait", "old"]));
+    assert!(feb().contains("input=17 output=3"));
+    let march = succeeds(&api.place.run(&["usage", "2024-03"]));
+    assert!(march.contains("input=8 output=5 cache_read=4"), "{march}");
+}
+
+#[test]
+fn reject_ambiguous_or_private_batch_rows_before_contact() {
+    let api = Api::new("local-batch");
+    for (rows, reason) in [
+        (r#"{"name":"../elsewhere","prompt":"hi"}"#, "file name"),
+        ("{\"name\":\"one\",\"prompt\":\"hi\"}\n{\"name\":\"ONE\",\"prompt\":\"hi\"}", "duplicate"),
+        (r#"{"name":"one","prompt":"cove\u0072t"}"#, "private word"),
+        (r#"{"name":"one","prompt":"fictional-test-value"}"#, "provider key"),
+    ] {
+        fs::write(api.place.folder.join("jobs"), rows).unwrap();
+        let output = api
+            .command(&["start", "local", "--batch", "jobs", "--with", "sample"])
+            .env("LEGATUS_SAMPLE_SCAN", "true")
+            .env("LEGATUS_PRIVATE_WORDS", r#"["covert"]"#)
+            .output()
+            .unwrap();
+        let why = fails(&output);
+        assert!(why.contains(reason) && !why.contains(TOKEN), "{why}");
+        assert!(api.server.try_recv().unwrap().is_none());
+    }
 }
