@@ -1,6 +1,8 @@
 # Legatus
 
 [![Tests on main](https://github.com/debuggin/legatus/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/test.yml)
+[![Release and its tests](https://github.com/debuggin/legatus/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/debuggin/legatus/actions/workflows/release.yml)
+[![Latest version](https://img.shields.io/github/v/release/debuggin/legatus)](https://github.com/debuggin/legatus/releases/latest)
 [![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/legatus)](LICENSE)
 
 Legatus talks directly to Codex through its app-server, to Claude Code through its JSON stream and to Antigravity
@@ -35,6 +37,20 @@ A *legatus* was an envoy of Rome, who carried words there and brought the answer
 ## Start it
 
 **Legatus runs on Windows only.** It doesn't yet run on Linux or macOS.
+
+### Install from a release
+
+On Windows x64, download the zip ending in `-windows-x64.zip` from the
+[latest release](https://github.com/debuggin/legatus/releases/latest). You can check the download
+by comparing its SHA-256 hash with the line for that file in `SHA256SUMS`.
+Extract the zip, open PowerShell in the extracted folder and run
+
+```powershell
+./legatus.exe install
+```
+
+### Build from source
+
 You need Git and Rust 1.101 or newer. Rust in turn needs the workload *Desktop development with C++* of Visual Studio
 Build Tools, for the libraries of Windows. If Cargo says that `trim-paths` is required, your Rust is too old:
 `rustup update stable`.
@@ -46,9 +62,12 @@ cargo build --locked --release --all-targets
 target/release/legatus install
 ```
 
-`install` puts the program in `~/.legatus`, and it runs from there. You can build, move or delete the folder you cloned
-without it noticing. Where these pages say `legatus`, type `~/.legatus/legatus` or add `~/.legatus` to your `PATH`.
+### Run the installed program
+
+`install` puts the program in `~/.legatus`, and it runs from there. You can move or delete the folder you cloned
+or extracted. Where these pages say `legatus`, type `~/.legatus/legatus` or add `~/.legatus` to your `PATH`.
 Here and below, `~` means your home folder. Write out its full path if your shell doesn't expand `~`.
+Run `legatus --version` to check which version you installed.
 
 ## Run Codex, Claude Code or Antigravity
 
@@ -108,7 +127,7 @@ You choose the task name (`build-fix` above). You can `read` again from another 
 ### Try it without an account
 
 If you have no agent at hand, or want to see Legatus work before you trust it with one, take the small agent from our tests.
-It needs no account and no model. The build above has put it beside the program. It leaves a few small files named `session-...`
+It needs no account and no model. [Build from source](#build-from-source) to get it. It leaves a few small files named `session-...`
 where it works, so start it in an empty folder, with its whole path if that is somewhere else:
 
 ```sh
@@ -184,7 +203,8 @@ The [monthly report](docs/commands.md#usage) shows token counts and uses your co
 
 ## Update it, or take it out
 
-Run `git pull` in the folder you cloned, build, and give `target/release/legatus install` again. You don't have to wait for
+To update, [install the new release](#install-from-a-release). If you built from source, run `git pull` in the folder
+you cloned, build, and give `target/release/legatus install` again. You don't have to wait for
 your agents: those that are at work go on in the version they began with, and the new one speaks to them, waits for them and
 stops them just the same. If it differs from the one you had, that one stays beside it, and `~/.legatus/legatus-before install`
 takes you back.
