@@ -1,5 +1,4 @@
 //! Check only the configured private words and Gitleaks rules before contacting the service.
-use std::path::Path;
 use std::process::Stdio;
 use std::{env, fs};
 
@@ -9,18 +8,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::Result;
 
-pub async fn check(path: &Path, text: &str) -> Result<()> {
-    let list = fs::read_to_string(path).map_err(|why| format!("private_words {}: {why}", path.display()))?;
-    let words: Vec<_> = list
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.starts_with('#'))
-        .map(str::to_lowercase)
-        .collect();
-    if words.is_empty() {
-        return Err("private_words contains no words".into());
-    }
+pub async fn check(words: &[String], text: &str) -> Result<()> {
     for (index, line) in text.lines().enumerate() {
         let line = line.to_lowercase();
         if words.iter().any(|word| contains_word(&line, word)) {

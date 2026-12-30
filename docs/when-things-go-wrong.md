@@ -16,7 +16,7 @@ any longer, `legatus stop` from another shell ends it.
 
 Check `start` for configuration errors and `wait` for a failed scan, a server refusal or an incomplete answer.
 Scan line numbers count from the beginning of the outgoing conversation, including earlier answers. If a check
-finds private information, keep that material local. For an unavailable check, verify the private file and run
+finds private information, keep that material local. For an unavailable check, verify `private_words` at the top of `config.toml` and run
 `gitleaks version` in the same shell. A rate refusal appears on standard error while the request waits. Use
 `stop` to abandon it. Other refusals end the turn and are reported by `wait`.
 

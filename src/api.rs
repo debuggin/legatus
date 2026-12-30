@@ -221,9 +221,9 @@ impl Api {
         }
         let prompt = Message { role: "user".into(), content: words.into() };
         let messages: Vec<_> = chat.messages.iter().chain([&prompt]).collect();
-        if let Some(path) = &self.provider.scan {
+        if let Some(words) = &self.provider.private_words {
             let text = messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
-            scan::check(path, &text).await?;
+            scan::check(words, &text).await?;
         }
 
         let model = self.model(chat.model.as_deref()).await?;

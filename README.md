@@ -64,18 +64,19 @@ For an API, put the provider in `~/.legatus/config.toml` (or `LEGATUS_HOME/confi
 ACP needs no configuration file. Here is a fictional provider called `orchard`.
 
 ```toml
+private_words = ["Thistlewick", "Amber Orchard"]
+
 [providers.orchard]
 kind = "openai"
 url = "https://orchard.example/v1"
 key = { env = "ORCHARD_API_KEY" }
 model = "pear"
 scan = true
-private_words = "private.txt"
 ```
 
 Set `ORCHARD_API_KEY` in your shell. Keep the key out of the file and command line. For third-party services, use
-`scan = true`, install Gitleaks on your PATH and write one private word or phrase per line in `private.txt` beside the
-configuration. A missing check or a match stops the request before it leaves your machine.
+`scan = true` and install Gitleaks on your PATH. Put `private_words` once at the top of the file, before any provider
+tables. All providers with scanning enabled use this list. A missing check or a match stops the request before it leaves your machine.
 
 ```sh
 legatus start titles "Sort these titles alphabetically." --with orchard titles.txt

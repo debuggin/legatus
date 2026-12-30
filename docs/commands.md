@@ -61,9 +61,10 @@ by `LEGATUS_HOME`. Each table under `providers` names one service. For `[provide
 | `key` | `LEGATUS_ORCHARD_KEY` | The file names a variable with `{ env = "ORCHARD_API_KEY" }`. The override contains the key itself. |
 | `model` | `LEGATUS_ORCHARD_MODEL` | Exact model ID. At start, `--model` wins. Otherwise omit this for a single model. The selected ID stays with the conversation. |
 | `scan` | `LEGATUS_ORCHARD_SCAN` | Write `true` for a third party. Use `false` only when you trust the destination with the full text. |
-| `private_words` | `LEGATUS_ORCHARD_PRIVATE_WORDS` | Required for scanning. An absolute path or a path relative to the configuration file. |
 
-The private file is UTF-8. Blank lines and lines starting with `#` are ignored. Each entry matches a whole word or
+Set `private_words = ["Thistlewick", "Amber Orchard"]` once at the top of `config.toml`, before the first table.
+Every provider with `scan = true` requires this shared list to have at least one nonblank entry. You can override
+it with `LEGATUS_PRIVATE_WORDS` containing a JSON array of strings. Each entry matches a whole word or
 phrase, ignoring case. Letters, digits and underscores count as part of a word. The only other scan is Gitleaks,
 using its own rules or the file named by `GITLEAKS_CONFIG`. Put any personal information you want to block in the
 private list and review what you send.

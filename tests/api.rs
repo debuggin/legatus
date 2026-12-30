@@ -166,7 +166,6 @@ kind = "openai"
 url = "{url}"
 key = {{ env = "SAMPLE_CREDENTIAL" }}
 scan = {scan}
-private_words = "terms"
 "#
         );
         fs::write(self.place.file("config", "toml"), settings).unwrap();
@@ -324,7 +323,7 @@ fn overrides_and_strict_settings() {
     settings.push_str("model = 'wrong'\nlimit = 1\n");
     fs::write(&config, &settings).unwrap();
     let error = fails(&api.command(&["start", "bad", "hi", "--with", "sample"]).output().unwrap());
-    assert!(error.contains("line 8"), "{error}");
+    assert!(error.contains("line 7"), "{error}");
     fs::write(&config, settings.replace("limit = 1\n", "")).unwrap();
     for model in ["a", "b"] {
         let mut cmd = api.command(&["start", model, "hi", "--with", "sample"]);
@@ -395,7 +394,9 @@ fn a_queued_followup_uses_the_preceding_answer_and_its_own_files() {
 fn only_listed_whole_words_and_gitleaks_rules_are_private() {
     let api = Api::new("files");
     api.configure(&api.url(), true);
-    fs::write(api.place.folder.join("home/terms"), "Town\nsmall town").unwrap();
+    let config = api.place.file("config", "toml");
+    let settings = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("private_words = [\"Town\", \"small town\"]\n{settings}")).unwrap();
     let allowed = "Small township\nreader@example.org\nhttp://studio.internal/docs\n+Co-Authored-By: Someone\n/home/exampleperson";
     fs::write(api.place.folder.join(".env"), allowed).unwrap();
     succeeds(&api.command(&["start", "a", "hi", "--with", "sample", ".env"]).env("TEST_SECRET", allowed).output().unwrap());
@@ -444,7 +445,8 @@ fn incomplete_answers_still_print() {
 fn scan_before_even_the_model_list_and_only_when_enabled() {
     let api = Api::new("gate");
     api.configure(&api.url(), true);
-    let terms = api.place.folder.join("home/terms");
+    let config = api.place.file("config", "toml");
+    let settings = fs::read_to_string(&config).unwrap();
     let check = |task: &str, input: &str, expected: &str| {
         let mut cmd = api.command(&["start", task, input, "--with", "sample"]);
         if task == "missing" {
@@ -456,17 +458,22 @@ fn scan_before_even_the_model_list_and_only_when_enabled() {
         assert!(!error.contains(input) && !api.log(task).contains(input));
         assert!(api.server.try_recv().unwrap().is_none());
     };
-    check("list", "ordinary text", "terms");
-    fs::write(&terms, "# private\nFictionalTown").unwrap();
+    let missing = api.command(&["start", "list", "ordinary text", "--with", "sample"]).output().unwrap();
+    assert!(fails(&missing).contains("private_words"));
+    let other = settings.replace("providers.sample", "providers.other");
+    fs::write(&config, format!("private_words = [\"FictionalTown\", \"Pink Forest\"]\n{settings}\n{other}")).unwrap();
     check("word", "first\nfictionaltown", "line 2");
+    succeeds(&api.command(&["start", "other", "first\nPink Forest", "--with", "other"]).output().unwrap());
+    let error = fails(&api.place.run(&["wait", "other"]));
+    assert!(error.contains("private word at line 2") && !error.contains("Pink Forest"));
+    assert!(api.server.try_recv().unwrap().is_none());
     check("key", TOKEN, "provider key");
     check("missing", "ordinary text", "gitleaks");
     let fake = ["ghp_", &"abcdef123".repeat(4)].concat();
     check("secret", &format!("first\n{fake}"), "gitleaks");
-    fs::write(api.place.file("safe", "txt"), "a different value").unwrap();
     succeeds(
         &api.command(&["start", "ok", "FictionalTown", "--with", "sample"])
-            .env("LEGATUS_SAMPLE_PRIVATE_WORDS", "safe.txt")
+            .env("LEGATUS_PRIVATE_WORDS", r#"["a different value"]"#)
             .output()
             .unwrap(),
     );

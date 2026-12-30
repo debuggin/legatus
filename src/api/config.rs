@@ -11,6 +11,8 @@ use crate::{Result, record};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[serde(default)]
+    private_words: Vec<String>,
     providers: HashMap<String, Settings>,
 }
 
@@ -21,7 +23,6 @@ struct Settings {
     url: Option<Spanned<String>>,
     key: Option<Key>,
     scan: Option<bool>,
-    private_words: Option<PathBuf>,
     model: Option<String>,
 }
 
@@ -36,7 +37,7 @@ pub(super) struct Provider {
     pub url: String,
     pub key: String,
     pub model: Option<String>,
-    pub scan: Option<PathBuf>,
+    pub private_words: Option<Vec<String>>,
 }
 
 impl Provider {
@@ -97,14 +98,21 @@ impl Provider {
             .transpose()?
             .or(settings.scan)
             .ok_or("config.toml: set scan to true or false")?;
-        let scan = if scan {
-            let path =
-                over("PRIVATE_WORDS")?.map(PathBuf::from).or(settings.private_words).ok_or("config.toml: scanning needs private_words")?;
-            Some(home.join(path))
+        let private_words = if scan {
+            let words = match env::var("LEGATUS_PRIVATE_WORDS") {
+                Ok(value) => serde_json::from_str(&value).map_err(|_| "LEGATUS_PRIVATE_WORDS must be an array of strings")?,
+                Err(env::VarError::NotPresent) => config.private_words,
+                Err(_) => return Err("invalid LEGATUS_PRIVATE_WORDS".into()),
+            };
+            let words: Vec<_> = words.iter().map(|word| word.trim().to_lowercase()).filter(|word| !word.is_empty()).collect();
+            if words.is_empty() {
+                return Err("scanning needs private_words at the top of config.toml".into());
+            }
+            Some(words)
         } else {
             None
         };
-        Ok(Self { home, url: url.trim_end_matches('/').to_owned(), key, scan, model: over("MODEL")?.or(settings.model) })
+        Ok(Self { home, url: url.trim_end_matches('/').to_owned(), key, private_words, model: over("MODEL")?.or(settings.model) })
     }
 
     pub fn redact(&self, text: &str) -> String {
