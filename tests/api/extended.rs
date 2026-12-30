@@ -11,7 +11,7 @@ impl Api {
     }
 
     fn claude_request(&self, path: &str) -> Request {
-        let req = self.server.recv_timeout(Duration::from_secs(10)).unwrap().expect("request");
+        let req = self.server.recv().unwrap();
         assert_eq!(req.url(), path);
         assert!(req.headers().iter().any(|h| h.field.equiv("x-api-key") && h.value.as_str() == TOKEN));
         assert!(req.headers().iter().any(|h| h.field.equiv("anthropic-version")));
@@ -182,19 +182,29 @@ fn openai_batch_files_and_errors() {
 #[test]
 fn usage_sums_a_utc_month_without_a_key() {
     let api = Api::new("usage");
+    // Use both real ledgers, but put the replies in one declared month even across UTC midnight.
+    let usage = || {
+        let path = api.place.file("c", &format!("{}.usage", api.place.session("c")));
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let months = ledger["months"].as_object_mut().unwrap();
+        assert_eq!(months.len(), 1);
+        let counts = months.values_mut().next().unwrap().take();
+        ledger["months"] = json!({"2024-02": counts});
+        fs::write(path, ledger.to_string()).unwrap();
+        succeeds(&api.place.run(&["usage", "2024-02"]))
+    };
     api.start("c", "hi");
     api.models(json!([{"id":"seed"}]));
     api.chat(answer("stop", "done"));
     succeeds(&api.place.run(&["wait", "c"]));
-    let date = jiff::Timestamp::now().strftime("%Y-%m").to_string();
-    let out = succeeds(&api.place.run(&["usage", &date]));
+    let out = usage();
     assert!(out.contains("sample seed") && out.contains("input=12") && !out.contains('$'), "{out}");
     api.start("c", "again");
     api.chat(answer("length", "part"));
     fails(&api.place.run(&["wait", "c"]));
     let path = api.place.file("config", "toml");
     fs::OpenOptions::new().append(true).open(path).unwrap().write_all(b"[providers.sample.prices.seed]\ninput=1.0\noutput=2.0\n").unwrap();
-    let out = succeeds(&api.place.run(&["usage", &date]));
+    let out = usage();
     assert!(out.contains("input=24") && out.contains("output=10") && out.contains("$0.000044"), "{out}");
     assert!(!succeeds(&api.place.run(&["usage", "2000-01"])).contains("seed"));
 }

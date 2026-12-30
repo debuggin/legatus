@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A folder in which one agent works, and the folder where legatus keeps what it knows.
 pub struct Place {
@@ -80,11 +80,10 @@ impl Drop for Place {
     }
 }
 
-/// Looks until it is so. The time is only there for a test that fails.
+/// The suite's timeout bounds the wait, even on a busy machine.
 pub fn until(what: &str, mut is: impl FnMut() -> bool) {
-    let began = Instant::now();
+    eprintln!("waiting for {what}");
     while !is() {
-        assert!(began.elapsed() < Duration::from_secs(60), "never came: {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }

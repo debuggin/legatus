@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use place::{Place, fails, succeeds, text};
 use serde_json::{Value, json};
@@ -124,7 +124,7 @@ fn interrupted_streams_keep_their_text_without_replaying_or_leaking_a_key() {
                 open_stream(&mut writer);
                 writer.write_all(&body).unwrap();
                 writer.flush().unwrap();
-                thread::sleep(Duration::from_millis(100));
+                api.until_live(task, "first [redacted]");
                 let mut cmd = api.place.command(&["stop", task]);
                 if task == "now" {
                     cmd.arg("--now");
@@ -212,7 +212,7 @@ scan = {scan}
     }
 
     fn receive(&self, path: &str) -> Request {
-        let req = self.server.recv_timeout(Duration::from_secs(10)).unwrap().expect("request");
+        let req = self.server.recv().unwrap();
         assert_eq!(req.url(), path);
         assert!(req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {TOKEN}")));
         req
@@ -283,7 +283,7 @@ fn cache_follows_the_base_url_across_provider_names_and_key_rotation() {
     fs::write(&path, settings).unwrap();
     let mut second = api.command(&["start", "second", "hi", "--with", "other"]);
     succeeds(&second.env("SAMPLE_CREDENTIAL", "rotated-value").output().unwrap());
-    let mut req = api.server.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    let mut req = api.server.recv().unwrap();
     assert_eq!(req.url(), "/v1/chat/completions");
     assert!(req.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == "Bearer rotated-value"));
     let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
@@ -382,28 +382,35 @@ fn overrides_and_strict_settings() {
 fn waits_on_rate_refusals_while_another_request_finishes() {
     let api = Api::new("rates");
     api.start("slow", "hi");
+    api.models(json!([{"id":"a"}]));
+    // Keep the refusal in force for the whole test. Only stop releases the waiter.
+    reply(api.receive("/v1/chat/completions"), 429, json!({"error":"busy"}), Some("86400"));
     let mut wait = api.place.command(&["wait", "slow"]).stderr(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut progress = BufReader::new(wait.stderr.take().unwrap()).lines();
-    let started = Instant::now();
-    reply(api.receive("/v1/models"), 429, json!({"error":"busy"}), Some("1"));
     let note = progress.next().unwrap().unwrap();
     assert!(note.contains("429") && note.contains("busy") && note.contains("Retry-After"), "{note}");
-    api.models(json!([{"id":"a"}]));
-    assert!(started.elapsed() >= Duration::from_secs(1));
-    let refused = api.receive("/v1/chat/completions");
-    let first = Instant::now();
-    reply(refused, 429, json!({"error":"later"}), None);
-    assert!(progress.next().unwrap().unwrap().contains("later"));
     api.start("fast", "hi");
     api.chat(answer("stop", "ok"));
-    succeeds(&api.place.run(&["wait", "fast"]));
-    let second = api.receive("/v1/chat/completions");
-    let delay = first.elapsed();
-    let again = Instant::now();
-    reply(second, 429, json!({"error":"still busy"}), None);
+    assert_eq!(succeeds(&api.place.run(&["wait", "fast"])), "ok");
+    succeeds(&api.place.run(&["stop", "slow"]));
+    assert!(progress.any(|line| line.unwrap().contains("cancelled")));
+    assert_eq!(wait.wait().unwrap().code(), Some(1));
+}
+
+#[test]
+fn retries_use_the_server_delay_or_double_the_backoff_for_this_request() {
+    let api = Api::new("backoff");
+    api.start("a", "hi");
+    reply(api.receive("/v1/models"), 429, json!({"error":"busy"}), Some("0"));
+    api.models(json!([{"id":"a"}]));
+    reply(api.receive("/v1/chat/completions"), 429, json!({"error":"later"}), None);
+    reply(api.receive("/v1/chat/completions"), 429, json!({"error":"still busy"}), None);
     api.chat(answer("stop", "back"));
-    assert!(again.elapsed() > delay);
-    assert_eq!(succeeds(&wait.wait_with_output().unwrap()), "back");
+    assert_eq!(succeeds(&api.place.run(&["wait", "a"])), "back");
+    let log = api.log("a");
+    assert!(log.contains("waiting 0ns (Retry-After): 429 Too Many Requests: busy"), "{log}");
+    assert!(log.contains("waiting 1s (backoff): 429 Too Many Requests: later"), "{log}");
+    assert!(log.contains("waiting 2s (backoff): 429 Too Many Requests: still busy"), "{log}");
 }
 
 #[test]
