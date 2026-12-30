@@ -188,8 +188,7 @@ fn an_agent_that_never_answers_can_be_stopped() {
     let place = Place::new("silent");
     let mut start = place.background(&["start", "one", "hello", "--", &agent(), "silent"]);
     until("it was greeted", || fs::read_to_string(place.file("one", "log")).is_ok_and(|log| log.contains("initialize")));
-    let silence = succeeds(&place.run(&["read", "one"]));
-    assert!(silence.starts_with("one: at work, ") && silence.ends_with(" without a message"), "{silence}");
+    assert_eq!(succeeds(&place.run(&["read", "one"])), "one: at work, waiting for the turn to start");
     let mut wait = place.background(&["wait", "one"]);
     assert!(succeeds(&place.run(&["stop", "one"])).contains("ended before it had the words"));
     let why = fails(&start.wait_with_output_of());
@@ -295,6 +294,21 @@ fn a_holder_that_is_killed_while_the_agent_ends_leaves_no_half_written_turn() {
     place.kill_the_holder("one");
     fs::remove_file(place.folder.join("linger")).expect("it goes");
     until("the turn is written down", || place.turn("one") == "over, closed");
+    assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard enough");
+}
+
+#[test]
+fn read_does_not_send_an_unknown_request_to_an_older_holder() {
+    let place = Place::new("old-read");
+    place.start("one", "work");
+    place.until_the_script_runs("one");
+    let mut record = place.record("one");
+    record.as_object_mut().unwrap().remove("recent").unwrap();
+    fs::write(place.file("one", "json"), record.to_string()).unwrap();
+    // This holder would answer with "working" if the command sent Read despite the old record.
+    assert_eq!(succeeds(&place.run(&["read", "one"])), "one: at work, this holder predates read");
+    assert_eq!(place.alive("one"), 2);
+    succeeds(&place.run(&["say", "one", "enough"]));
     assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard enough");
 }
 

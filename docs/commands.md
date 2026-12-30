@@ -77,6 +77,10 @@ Until the first words of a new turn it runs from the start of that turn. A long 
 some time. If it has never spoken, you get just the status line. An unknown task gives `build-fix: no agent has worked on it`.
 Use `wait` to collect a batch.
 
+During startup, `read` says it is waiting for the turn to start. If you upgrade while an older holder is running,
+you get `build-fix: at work, this holder predates read`. The agent keeps working. You can still `wait` for its answer.
+Live messages and timing become available when a new holder takes up the conversation.
+
 ## Chat providers
 
 ```sh

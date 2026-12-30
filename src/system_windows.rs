@@ -32,10 +32,10 @@ use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, NMPWAIT_WAI
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, INFINITE, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROCESS_BASIC_INFORMATION, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    PROCESS_VM_READ, QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    GetCurrentProcess, GetProcessId, INFINITE, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_BASIC_INFORMATION, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ, QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 /// Names the agents that a process works for. An agent is started with it, and whatever it starts inherits it.
@@ -193,6 +193,10 @@ fn process(id: u32, rights: u32) -> io::Result<OwnedHandle> {
     let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | rights, 0, id) };
     sure(i32::from(!handle.is_null()))?;
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+pub fn process_id(process: &OwnedHandle) -> u32 {
+    unsafe { GetProcessId(process.as_raw_handle()) }
 }
 
 pub fn wait_until_gone(process: &OwnedHandle) -> io::Result<()> {

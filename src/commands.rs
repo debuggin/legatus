@@ -165,13 +165,23 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
 /// A read never settles an open turn. If the holder ends in the middle of the reply, its record has the last word.
 pub fn read(task: &str) -> Result<()> {
     let place = Place::of(task)?;
-    if let Some(mut holder) = Holder::join(&place)?
-        && holder.ask(&Request::Read)
-    {
+    if let Some(mut holder) = Holder::join(&place)? {
+        // A holder from before read logs an unknown request and closes only the visitor's pipe.
+        // Check its own record, since a new holder may still be opening a turn under a reused name.
+        let Some(record) = place.read()?.filter(|r| r.holder == system::process_id(&holder.process)) else {
+            return print(&format!("{task}: at work, waiting for the turn to start"));
+        };
+        if record.recent.is_none() {
+            return print(&format!("{task}: at work, this holder predates read"));
+        }
         let mut line = String::new();
-        if matches!(BufReader::new(&holder.pipe).read_line(&mut line), Ok(1..)) && line.ends_with('\n') {
+        if holder.ask(&Request::Read) && matches!(BufReader::new(&holder.pipe).read_line(&mut line), Ok(1..)) && line.ends_with('\n') {
             let recent = serde_json::from_str(&line).map_err(|why| format!("{task}: invalid reply: {why}"))?;
             return show(task, "at work", recent);
+        }
+        drop(holder);
+        if Holder::join(&place)?.is_some() {
+            return print(&format!("{task}: at work, no reply to read"));
         }
     }
     let record = place.read()?.ok_or_else(|| unknown(task))?;
