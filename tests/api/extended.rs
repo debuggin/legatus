@@ -63,6 +63,7 @@ fn claude_stream_cache_and_conversation() {
     ] {
         writeln!(writer, "event: {}\ndata: {event}\n", event["type"].as_str().unwrap()).unwrap();
     }
+    writer.flush().unwrap();
     drop(writer);
     assert_eq!(succeeds(&api.place.run(&["wait", "c"])), "leaf");
     assert!(api.log("c").contains("\"input_tokens\":17") && api.log("c").contains("\"output_tokens\":3"));
