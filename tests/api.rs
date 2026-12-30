@@ -25,10 +25,11 @@ fn a_long_answer_crosses_a_proxy_that_cuts_silent_connections() {
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     api.configure(&format!("http://{}/v1", proxy.local_addr().unwrap()), false);
     let origin = api.server.server_addr().to_ip().unwrap();
+    api.start("a", "hi");
+    let (client, _) = proxy.accept().unwrap();
+    let cut = client.try_clone().unwrap();
     let relay = thread::spawn(move || {
-        let (client, _) = proxy.accept().unwrap();
         let server = TcpStream::connect(origin).unwrap();
-        server.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
         thread::scope(|scope| {
             scope.spawn(|| {
                 let _ = std::io::copy(&mut &client, &mut &server);
@@ -39,38 +40,35 @@ fn a_long_answer_crosses_a_proxy_that_cuts_silent_connections() {
             result
         })
     });
-    api.start("a", "hi");
     api.models(json!([{"id":"a"}]));
     let mut request = api.receive("/v1/chat/completions");
     let body: Value = serde_json::from_reader(request.as_reader()).unwrap();
-    let start = Instant::now();
+    // A non-streaming origin stays silent until the whole answer is ready.
+    // Cut that connection at the first letter, regardless of how long it took.
+    if body["stream"] != true {
+        cut.shutdown(Shutdown::Both).unwrap();
+        panic!("the proxy cut a silent response: streaming was not requested");
+    }
+    assert_eq!(body["stream_options"]["include_usage"], true);
     let mut writer = request.into_writer();
-    let stream = body["stream"] == true;
-    if stream {
-        open_stream(&mut writer);
-    }
+    open_stream(&mut writer);
+    let mut prefix = String::new();
     for letter in "marble".chars() {
-        thread::sleep(Duration::from_millis(100));
-        if stream {
-            delta(&mut writer, &letter.to_string());
-        }
+        delta(&mut writer, &letter.to_string());
+        prefix.push(letter);
+        api.until_live("a", &prefix);
     }
-    if stream {
-        assert_eq!(body["stream_options"]["include_usage"], true);
-        write!(
-            writer,
-            "data: {}\r\n\r\ndata: {}\n\ndata: [DONE]\n\n",
-            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
-            json!({"choices":[],"usage":{"completion_tokens":6}})
-        )
-        .unwrap();
-        writer.flush().unwrap();
-    } else {
-        let _ = write!(writer, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}", answer("stop", "marble"));
-    }
+    write!(
+        writer,
+        "data: {}\r\n\r\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+        json!({"choices":[],"usage":{"completion_tokens":6}})
+    )
+    .unwrap();
+    writer.flush().unwrap();
     drop(writer);
     let output = api.place.run(&["wait", "a"]);
-    eprintln!("stream={stream} elapsed={:?} proxy={:?}", start.elapsed(), relay.join().unwrap());
+    relay.join().unwrap().unwrap();
     assert_eq!(succeeds(&output), "marble");
     assert!(api.log("a").contains("\"completion_tokens\":6"));
 }
@@ -99,7 +97,7 @@ fn read_shows_only_chat_text_even_before_the_stream_ends() {
     open_stream(&mut writer);
     delta(&mut writer, "second fictional-");
     delta(&mut writer, "test-value");
-    place::until("redacted live answer", || read().starts_with("first\nsecond [redacted]\na: at work, "));
+    api.until_live("a", "first\nsecond [redacted]");
     delta(&mut writer, "!");
     writeln!(writer, "data: {}\n\ndata: [DONE]\n", json!({"choices":[{"finish_reason":"stop"}]})).unwrap();
     writer.flush().unwrap();
@@ -206,6 +204,11 @@ scan = {scan}
 
     fn start(&self, task: &str, words: &str) {
         succeeds(&self.command(&["start", task, words, "--with", "sample"]).output().unwrap());
+    }
+
+    fn until_live(&self, task: &str, words: &str) {
+        let prefix = format!("{words}\n{task}: at work, ");
+        place::until("live answer", || succeeds(&self.place.run(&["read", task])).starts_with(&prefix));
     }
 
     fn receive(&self, path: &str) -> Request {
