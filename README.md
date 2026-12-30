@@ -2,7 +2,7 @@
 
 Legatus lets you talk to a coding agent or a chat model from any shell with four commands, `start`, `say`, `wait`
 and `stop`. It speaks [ACP](https://agentclientprotocol.com), the Agent Client Protocol, to local agents and uses the
-OpenAI chat API for models served over HTTP.
+OpenAI Chat Completions and Anthropic Messages APIs for models served over HTTP.
 
 It is for you if you hand work to agents from scripts, or from another agent, and don't want to choose between waiting until
 an agent has gone the whole wrong way and killing it. You can add the sentence you forgot, you get its last words when it's
@@ -88,6 +88,29 @@ legatus wait titles
 `start` returns while the request runs. Use `-` in place of a file to read standard input. You can omit `model` when
 the server offers just one, or choose one with `--model ID` after the provider name. Environment variables such as
 `LEGATUS_ORCHARD_URL` override the [provider settings](docs/commands.md#chat-providers).
+
+For Claude, add another table. Set the named variable in your shell and choose a model ID from the service.
+Omitting the model when several are available makes `wait` list them. Use `scan = false` only for a trusted destination.
+
+```toml
+[providers.claude]
+kind = "anthropic"
+url = "https://api.anthropic.com/v1"
+key = { env = "CLAUDE_API_KEY" }
+scan = false
+```
+
+You can also send [a batch](docs/commands.md#batches) of independent questions to either API if the provider supports it.
+Give each line of `questions.jsonl` a name and a prompt, for example `{"name":"spring","prompt":"Name a spring flower."}`.
+
+```sh
+legatus start flowers --batch questions.jsonl --with claude --model MODEL_ID
+legatus wait flowers
+legatus usage 2026-12
+```
+
+The provider works on the batch even while your PC is off. `wait` prints the folder containing the answers.
+The [monthly report](docs/commands.md#usage) shows token counts and uses your configured prices to estimate cost.
 
 ## Update it, or take it out
 

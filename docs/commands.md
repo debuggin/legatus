@@ -56,10 +56,12 @@ by `LEGATUS_HOME`. Each table under `providers` names one service. For `[provide
 
 | Setting | Environment override | Meaning |
 |---|---|---|
-| `kind` | `LEGATUS_ORCHARD_KIND` | `openai` for the chat completions API |
+| `kind` | `LEGATUS_ORCHARD_KIND` | `openai` for Chat Completions or `anthropic` for Claude Messages |
 | `url` | `LEGATUS_ORCHARD_URL` | Base URL including any version prefix. Use HTTPS for remote services. |
 | `key` | `LEGATUS_ORCHARD_KEY` | The file names a variable with `{ env = "ORCHARD_API_KEY" }`. The override contains the key itself. |
 | `model` | `LEGATUS_ORCHARD_MODEL` | Exact model ID. At start, `--model` wins. Otherwise omit this for a single model. The selected ID stays with the conversation. |
+| `effort` | `LEGATUS_ORCHARD_EFFORT` | Optional reasoning effort. `--effort LEVEL` at start wins. Use a level supported by your model. |
+| `prices` | `LEGATUS_ORCHARD_PRICES` | Optional [rates by model](#usage). The override is a JSON object replacing the whole table. |
 | `scan` | `LEGATUS_ORCHARD_SCAN` | Write `true` for a third party. Use `false` only when you trust the destination with the full text. |
 
 Set `private_words = ["Thistlewick", "Amber Orchard"]` once at the top of `config.toml`, before the first table.
@@ -70,9 +72,69 @@ using its own rules or the file named by `GITLEAKS_CONFIG`. Put any personal inf
 private list and review what you send.
 
 `wait` prints the answer even when it is incomplete and then returns 1. An empty answer, an unfinished JSON object or
-array, and any finish reason other than `stop` fail. A model can stop in mid-sentence and still say `stop`.
+array, a refusal or a cutoff fail. Normal endings are `stop` for Chat Completions and `end_turn` for Claude.
+A model can stop in mid-sentence and still say `stop`.
 For an answer with a known ending, `--ends-with TEXT` checks the first answer after trimming whitespace. Include the
 instruction in your prompt too. Check row counts and content separately.
+
+For Claude, Legatus puts attached files **before** the question and marks that block for
+[prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching). Keep the file contents and order
+the same to reuse the prefix across questions. The service decides whether it qualifies for caching.
+Use `--effort` after the provider name on `start`. With no effort in the command, environment or settings, the model
+chooses. Legatus sends `output_config.effort` to Claude and `reasoning_effort` to Chat Completions.
+
+## Batches
+
+Put one JSON object per line in a UTF-8 file. Each prompt stands alone. Use different names even ignoring case.
+Names must work as Windows file names and consist of ASCII letters, digits, underscores and hyphens.
+
+```jsonl
+{"name":"oak","prompt":"What grows from an acorn?"}
+{"name":"pine","prompt":"Name a tree with needles."}
+```
+
+```sh
+legatus start trees --batch questions.jsonl --with orchard --model pear
+legatus wait trees
+```
+
+All lines use the same provider, model and optional `--effort LEVEL`. If scanning is enabled, Legatus checks the
+decoded names and prompts before contacting the service. The provider must offer
+[Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) or
+[Files and Batch for Chat Completions](https://platform.openai.com/docs/guides/batch).
+
+`start` returns with the batch ID once it is saved. You can close the shell or turn off the PC. Use the same task
+store, provider and account for `wait` and `stop`. A submitted batch cannot take a `say` or be replaced before collection.
+`stop` asks the server to cancel outstanding work. Run `wait` afterwards to collect completed answers and their usage.
+
+`wait` prints a new folder in the task store with `oak.txt`, `pine.txt` and so on, one file per successful answer.
+It names failures on standard error and returns 1 if any failed, were cancelled or had no result. A repeated `wait`
+after collection reads the local record. If the download was interrupted, run `wait` again before the results expire.
+
+## usage
+
+`legatus usage 2026-12` reads December's local counts without contacting a provider or needing a key.
+The month is UTC. A chat counts when its reply is recorded. A collected batch counts in the month the server
+says it ended, or when collected if the server gives no end time. Only usage reported by the service can be counted.
+The four columns count uncached input, output, cache reads and cache writes separately.
+
+Set optional prices in US dollars per million tokens under the exact model ID. These numbers are fictional.
+
+```toml
+[providers.orchard.prices."pear"]
+input = 2.0
+output = 6.0
+cache_read = 0.2
+cache_write = 2.5
+batch_input = 1.0
+batch_output = 3.0
+batch_cache_read = 0.1
+batch_cache_write = 1.25
+```
+
+The estimate uses today's settings for the requested month. A model has a dollar amount only when every class
+it used has a rate. The total includes only those models. Specify batch prices independently, including any
+discounts. The estimate covers token charges at flat rates. Check your provider's bill for other fees or tiers.
 
 ## say
 
@@ -129,3 +191,6 @@ two anew. When no agent is at work on a task, you can delete its files.
 For API tasks the JSON record holds the conversation, including file contents. The log records each prompt, answer,
 model limits, rate waits and the server's `usage` counts when supplied. Keep these files private. Legatus reads the
 API key from the environment each time a holder starts and leaves it out of records and diagnostics.
+Each API session keeps its monthly counts in a separate `.usage` file that survives task name reuse.
+Keep these files for the months you want to report. Counts from earlier versions can also be read from
+a retained chat record and its log. Batch records hold the ID and expected names. Keep the result folder for the answers.

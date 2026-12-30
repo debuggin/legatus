@@ -20,6 +20,16 @@ finds private information, keep that material local. For an unavailable check, v
 `gitleaks version` in the same shell. A rate refusal appears on standard error while the request waits. Use
 `stop` to abandon it. Other refusals end the turn and are reported by `wait`.
 
+If Claude reports no usable `max_tokens`, check that the provider's models endpoint supplies a maximum for that ID.
+If the model rejects an effort level, check the provider settings and environment as well as the command.
+
+## A batch has missing answers
+
+Check the names on standard error and keep the answers in the folder printed by `wait`. A stopped batch can have
+both completed and cancelled requests. If the network failed during collection, repeat `wait`. Starting a new
+batch submits new billable requests. If submission itself lost the connection before returning an ID, check
+the provider's console before submitting again.
+
 ## The agent ends in the middle
 
 `wait` tells you that `the agent ended before its turn did`, with the exit code, and its file ending in `.err` may say more.

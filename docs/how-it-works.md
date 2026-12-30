@@ -31,19 +31,31 @@ The holder ends with the turn. Nothing stays in memory until you have something 
 An API task uses the same pipe and record. Its holder makes the HTTP requests itself. There is no local agent to
 supervise and no remote session to reopen. Before each turn, the holder checks the whole outgoing conversation if
 scanning is enabled. Tasks sharing a base URL reuse the `GET models` list in the configuration folder for five minutes,
-refreshing it sooner if damaged or missing the requested model. The holder sends the messages to `POST chat/completions` and records
+refreshing it sooner if damaged or missing the requested model. For Chat Completions the holder sends the messages to `POST chat/completions` and records
 `context_length` (also called `context_window`) and asks for the advertised `max_output_tokens` as `max_tokens`.
 If the service advertises `max_completion_tokens` instead, the request uses that name. Without an advertised
-output length it leaves the field out. Only the service knows how its tokenizer counts the input.
+output length it leaves the field out. For Claude it follows model list pages and uses the advertised `max_tokens`,
+which the Messages API requires. The Anthropic Rust SDK supplies the request types and API version. Legatus sends
+`POST messages` through the same HTTP client as Chat Completions.
 
 The holder requests a stream with usage counts so that an idle proxy can see the answer arriving. It also accepts a
-single JSON response. It reads through the final usage event to the stream's `[DONE]` marker. If the stream breaks or
+single JSON response. It reads through the final usage event to `[DONE]` or Claude's `message_stop`.
+Claude's cumulative usage updates replace only the counters present in each event. If the stream breaks or
 you stop it, `wait` prints the text received so far and returns 1. Legatus sets no deadline on the answer or its pauses.
 
 On HTTP 429 the holder waits for `Retry-After` (seconds or an HTTP date). Without that header it starts at one
 second and doubles the delay on successive refusals. Each task waits independently. The pipe gives every
 `wait` the current reason and any new waits. A stop drops the request or timer. The remote service may still
 charge for work it has done.
+
+## Remote batches
+
+The holder submits a Claude batch directly. For OpenAI it uploads a JSON Lines file with purpose `batch`, then
+submits that file ID for the service's 24-hour completion window. It saves the returned ID and names and exits.
+`wait` polls the service using `Retry-After` when supplied and one minute otherwise. A file lock gives one waiter
+at a time the download, leaving `stop` free to request cancellation. The lock is released when the waiter exits.
+The collector streams result lines, matches them against the submitted names and records each failure.
+It replaces the batch's usage counts as a unit so a second collection cannot add them twice.
 
 ## The end of everything the agent started
 
