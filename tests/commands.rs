@@ -65,16 +65,14 @@ fn silence_runs_from_the_last_words_or_a_new_silent_turn() {
         let before = since.elapsed().unwrap().as_secs();
         let out = succeeds(&place.run(&["read", "one"]));
         let after = since.elapsed().unwrap().as_secs();
-        let age = out.strip_prefix("heard hello\none: ended, ").unwrap().strip_suffix(" without a message").unwrap();
-        let (number, unit) = age.split_once(' ').unwrap();
-        let scale = match unit.trim_end_matches('s') {
-            "second" => 1,
-            "minute" => 60,
-            "hour" => 3600,
-            "day" => 86400,
-            _ => panic!("{out}"),
-        };
-        assert!((before / scale..=after / scale).contains(&number.parse().unwrap()), "{out}");
+        let units = [(86400, "day"), (3600, "hour"), (60, "minute")];
+        let matches = (before..=after).any(|seconds| {
+            let (scale, unit) = units.into_iter().find(|&(scale, _)| scale <= seconds).unwrap_or((1, "second"));
+            let n = seconds / scale;
+            let plural = if n == 1 { "" } else { "s" };
+            out == format!("heard hello\none: ended, {n} {unit}{plural} without a message")
+        });
+        assert!(matches, "{out}");
     };
     place.start("one", "hello");
     succeeds(&place.run(&["wait", "one"]));
