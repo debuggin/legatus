@@ -45,9 +45,9 @@ often enough.
 
 ## Somebody ends Legatus, or the shell it was started from
 
-Your agents don't belong to the shell in which you typed `start`, and you can close it. The one exception is a shell that runs
-inside another program that lets nothing out of its hands, as some agents and build servers do. `start` warns you:
-`it ends with whoever started it, whose Windows job lets nothing go`.
+You can normally close the shell in which you typed `start`. On Linux and macOS the holder starts
+its own session. On Windows a program running your shell can prevent the holder from leaving
+its job. In that case `start` warns you that `it ends with whoever started it, whose Windows job lets nothing go`.
 
 If somebody ends the Legatus process that holds an agent, everything the agent has started ends with it. The turn it was in is
 closed too, so that the agent doesn't take it up again on its own some day. `wait` says that it isn't known how the turn ended,

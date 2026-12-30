@@ -7,7 +7,9 @@ mod holder;
 mod install;
 mod record;
 mod scan;
-mod system_windows;
+#[cfg_attr(windows, path = "system_windows.rs")]
+#[cfg_attr(unix, path = "system_unix.rs")]
+mod system;
 
 use std::env;
 use std::process::ExitCode;

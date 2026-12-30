@@ -6,7 +6,7 @@ are only visitors.
 
 ```mermaid
 flowchart LR
-    you["start, read, say, wait, stop"] -- named pipe --> holder
+    you["start, read, say, wait, stop"] -- local connection --> holder
     holder -- Codex app-server, Claude stream-json or ACP --> agent
     agent --> scripts["whatever it starts"]
     guard -. watches .-> holder
@@ -16,9 +16,11 @@ flowchart LR
 
 The holder starts the command after `--` and writes the log. It talks directly to `codex app-server`,
 `claude` or an ACP agent such as `agy acp`.
-The commands join the holder on a named pipe that only your user on
-this machine can open. The name of the pipe comes from the task and its folder, and Windows gives a name out once, so there is
-never more than one holder for a task, however many shells try at the same time.
+Commands connect locally under your user account. The task name and its folder identify one holder,
+however many shells try to start it. Windows gives out the first instance of a named pipe once.
+Linux and macOS use a Unix socket in a private folder under `/tmp`. The holder locks a file for
+its lifetime. A command waits on that file, so even a new holder of the same name cannot keep it waiting.
+The system releases the lock on exit, including after a crash.
 
 With Codex, the holder opens a thread with `thread/start` or takes up an existing one with `thread/resume`.
 It checks the requested model and effort before sending `turn/start`. The reply gives it the turn ID to use
@@ -35,7 +37,7 @@ and its commands are gone, so closing the record requires no new prompt.
 
 For [`read`](commands.md#read), the holder keeps the last two messages in memory and notes when it last heard words.
 It groups ACP text by message ID or, where there is none, by tool calls and prompt endings. Each chat answer is one message.
-The holder serves a copy over the pipe and saves it in the record at the end. Reading never searches the log.
+The holder sends a copy to the command and saves it in the record at the end. Reading never searches the log.
 
 When an ACP agent advertises `_meta.steering.supported`, the holder sends mid-turn words with `_session/steering`.
 An `injected` reply acknowledges the words. The original prompt still owns the answer. The holder asks for
@@ -51,7 +53,7 @@ The holder ends with the turn. Nothing stays in memory until you have something 
 
 ## A chat request
 
-An API task uses the same pipe and record. Its holder makes the HTTP requests itself. There is no local agent to
+An API task uses the same local connection and record. Its holder makes the HTTP requests itself. There is no local agent to
 supervise and no remote session to reopen. Before each turn, the holder checks the whole outgoing conversation if
 scanning is enabled. Tasks sharing a base URL reuse the `GET models` list in the configuration folder for five minutes,
 refreshing it sooner if damaged or missing the requested model. For Chat Completions the holder sends the messages to `POST chat/completions` and records
@@ -67,7 +69,7 @@ Claude's cumulative usage updates replace only the counters present in each even
 you stop it, `wait` prints the text received so far and returns 1. Legatus sets no deadline on the answer or its pauses.
 
 On HTTP 429 the holder waits for `Retry-After` (seconds or an HTTP date). Without that header it starts at one
-second and doubles the delay on successive refusals. Each task waits independently. The pipe gives every
+second and doubles the delay on successive refusals. Each task waits independently. The holder gives every
 `wait` the current reason and any new waits. A stop drops the request or timer. The remote service may still
 charge for work it has done.
 
@@ -82,13 +84,17 @@ It replaces the batch's usage counts as a unit so a second collection cannot add
 
 ## The end of everything the agent started
 
-The holder puts itself in a Windows job before it starts the agent, and holds the only handle to it. Whatever the agent starts
-belongs to that job, and when the holder ends, for whatever reason, Windows ends the rest.
+On Windows the holder joins a job and keeps the only handle to it. Windows ends the job's processes
+when the holder goes away. Some Microsoft Store programs move to another job.
 
-Programs from the Microsoft Store are the exception, the Store's PowerShell among them. Windows moves them to a job of their
-own, and what they start is in no job at all. The one thing that goes from every process to the next is the environment. So the
-agent gets a variable, `LEGATUS_AGENTS`, that names the holder, and whoever has it belongs to the agent, even if the process in
-between has long ended.
+On Linux and macOS the holder starts a new session. The agent and its children run in a separate
+process group from the holder and guard. The holder or its guard can find members of that session
+even after their parent exits. Linux uses process file descriptors for signalling and waiting.
+macOS registers for process exit with `kqueue` before sending the signal.
+
+On all three systems the agent inherits a mark in `LEGATUS_AGENTS`. Nested agents add their own.
+The mark identifies work that has left the original job or session. A program that both detaches
+and removes or hides this variable can escape cleanup.
 
 All of that ends together with the agent, also when the agent crashes. It has to: a script that runs on would keep the agent's
 output open, and the holder would go on listening to somebody who isn't there any more.

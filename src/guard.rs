@@ -1,4 +1,4 @@
-//! The guard: a small process beside each holder. When the holder is ended from outside, the guard ends what the agent started and Windows left
+//! The guard: a small process beside each holder. When the holder is ended from outside, the guard ends what the agent started and the system left
 //! running, and has the turn ended that is still open. It also does that for turns that nobody could look after, as when the power went.
 
 use std::fs::{self, File};
@@ -9,7 +9,7 @@ use std::{env, thread};
 use serde::{Deserialize, Serialize};
 
 use crate::record::Place;
-use crate::{commands, system_windows as system};
+use crate::{commands, system};
 
 /// What a guard is started with, one line of JSON on its standard input. That input ends when the holder does, however it goes.
 #[derive(Serialize, Deserialize)]
@@ -27,7 +27,7 @@ pub struct Guard(PipeWriter);
 impl Guard {
     pub fn start(watch: &Watch) -> io::Result<Guard> {
         let (input, mut to) = io::pipe()?;
-        system::start_apart(&env::current_exe()?, "guard", [&input, &File::create("NUL")?, &io::stderr()])?;
+        system::start_apart(&env::current_exe()?, "guard", [&input, &File::create(system::NULL)?, &io::stderr()])?;
         writeln!(to, "{}", serde_json::to_string(watch)?)?;
         Ok(Guard(to))
     }
@@ -48,7 +48,7 @@ pub fn guard() -> ExitCode {
         let others = (!watch.closes).then(|| thread::spawn(end_what_was_left));
         let _ = input.read_to_string(&mut rest);
         if rest != "done" {
-            system::end_family(None, &watch.mark).map_err(|why| why.to_string())?;
+            system::end_family(system::Job::guarded().as_ref(), &watch.mark).map_err(|why| why.to_string())?;
         }
         let Some(others) = others else { return Ok(()) };
         let own = commands::settle(&place).map(drop);

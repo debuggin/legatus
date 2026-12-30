@@ -1,25 +1,24 @@
 //! Commands that speak to the holder of an agent or consult its record.
 
+use crate::system::{self, Process};
 use std::env;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::windows::io::OwnedHandle;
 use std::time::SystemTime;
 
 use crate::Result;
 use crate::holder::{Order, Report, Request};
 use crate::record::{Place, Recent, Record};
-use crate::system_windows as system;
 
 /// The holder of a task's agent, joined.
 struct Holder {
-    pipe: File,
-    process: OwnedHandle,
+    pipe: system::Pipe,
+    process: Process,
 }
 
 impl Holder {
     fn join(place: &Place) -> Result<Option<Holder>> {
-        let joined = system::join_pipe(&place.pipe()).map_err(|why| format!("the holder cannot be joined: {why}"))?;
+        let joined = system::join_pipe(&place.name()).map_err(|why| format!("the holder cannot be joined: {why}"))?;
         Ok(joined.map(|(pipe, process)| Holder { pipe, process }))
     }
 
@@ -49,7 +48,7 @@ impl Holder {
     }
 }
 
-fn until_gone(process: &OwnedHandle) -> Result<()> {
+fn until_gone(process: &Process) -> Result<()> {
     system::wait_until_gone(process).map_err(|why| format!("the holder cannot be waited for: {why}"))
 }
 
@@ -59,9 +58,9 @@ pub fn print(line: &str) -> Result<()> {
 }
 
 /// Starts a holder. Back with the conversation and the holder's process when the agent has the words.
-fn launch(place: &Place, order: &Order) -> Result<(String, OwnedHandle)> {
+fn launch(place: &Place, order: &Order) -> Result<(String, Process)> {
     let told = |why: io::Error| format!("the holder could not be started: {why}");
-    let program = env::current_exe().map_err(told)?;
+    let program = system::launcher().map_err(told)?;
     let errors = OpenOptions::new().create(true).append(true).open(place.file("err")).map_err(told)?;
     let (input, mut to) = io::pipe().map_err(told)?;
     let (from, output) = io::pipe().map_err(told)?;
@@ -74,14 +73,14 @@ fn launch(place: &Place, order: &Order) -> Result<(String, OwnedHandle)> {
     let report: Report =
         serde_json::from_str(&report).map_err(|_| format!("the holder ended without a word, see {}", place.file("err").display()))?;
     let session = report?;
-    if started.bound && order.words.is_some() {
-        eprintln!("{}: it ends with whoever started it, whose Windows job lets nothing go", order.task);
+    if order.words.is_some() {
+        started.warn_if_bound(&order.task);
     }
     Ok((session, started.process))
 }
 
 /// Takes up the conversation again, with the words or, without any, to end its open turn.
-fn again(place: &Place, kept: Record, words: Option<&str>, files: Option<&str>) -> Result<(String, OwnedHandle)> {
+fn again(place: &Place, kept: Record, words: Option<&str>, files: Option<&str>) -> Result<(String, Process)> {
     let order = Order {
         files: files.map(Into::into),
         chat: kept.chat,

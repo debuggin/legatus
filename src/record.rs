@@ -8,7 +8,7 @@ use std::{env, fs, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
+use crate::{Result, system};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
@@ -79,9 +79,7 @@ impl Place {
         };
         let whole = fs::create_dir_all(&folder).and_then(|()| folder.canonicalize());
         let whole = whole.map_err(|why| format!("{}: {why}", folder.display()))?;
-        // Windows writes a drive's path here as \\?\D:\..., which nobody wants to read.
-        let short = whole.to_str().and_then(|path| path.strip_prefix(r"\\?\")).filter(|path| path.as_bytes()[1] == b':').map(PathBuf::from);
-        Ok(short.unwrap_or(whole))
+        Ok(system::short_path(whole))
     }
 
     pub fn task(&self) -> &str {
@@ -92,15 +90,8 @@ impl Place {
         self.folder.join(format!("{}.{ending}", self.task))
     }
 
-    /// The folder is in it, so that equal tasks of two folders don't meet. The name of a pipe holds no backslash, and other signs that a path may not
-    /// hold would trip programs that list the pipes.
-    fn name(&self) -> String {
-        format!("{}!{}", self.folder.to_string_lossy().replace([':', '?'], "").replace('\\', "!"), self.task)
-    }
-
-    /// The holder's pipe.
-    pub fn pipe(&self) -> String {
-        format!(r"\\.\pipe\legatus!{}", self.name())
+    pub fn name(&self) -> String {
+        system::name(&self.folder, &self.task)
     }
 
     /// The mark of all that any agent of this task ever started. No path holds the sign around it, so it is part of no other one.

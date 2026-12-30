@@ -28,8 +28,8 @@ build-fix: it works, session 7c1fe0f2-88a5-4a4e-9a39-0c53a8a8a2a1
 ```
 
 The command after `--` starts the agent. The examples use shell syntax shared by PowerShell, Bash and Zsh.
-The holder and process cleanup currently [require Windows](../README.md#run-codex-claude-code-or-antigravity).
-Linux and macOS cannot run Legatus natively.
+Use the agent's executable name on your `PATH` or a path from the folder where you start it.
+On Linux and macOS a program in the current folder needs its `./` prefix.
 
 ```sh
 legatus start codex-sum --model gpt-6.3-astra --effort high "What is 13 plus 8? Reply with the number only." -- codex app-server

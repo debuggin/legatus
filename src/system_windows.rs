@@ -2,8 +2,9 @@
 //! process that takes along nothing it is not given.
 
 use std::env;
+pub use std::env::current_exe as launcher;
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
@@ -11,7 +12,9 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
+use crate::install::{files, is_same};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::process::Command;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation, WAIT_FAILED,
@@ -80,7 +83,15 @@ pub struct Job(OwnedHandle);
 
 impl Job {
     /// Puts this process into a new job. What it starts from then on is in the job too and cannot leave it by asking.
-    pub fn enter() -> io::Result<Job> {
+    pub fn guarded() -> Option<Self> {
+        None
+    }
+
+    pub fn enter() -> crate::Result<Job> {
+        Self::make().map_err(|why| format!("no Windows job for the agent: {why}"))
+    }
+
+    fn make() -> io::Result<Job> {
         let handle = unsafe { CreateJobObjectW(null(), null()) };
         sure(i32::from(!handle.is_null()))?;
         let job = Job(unsafe { OwnedHandle::from_raw_handle(handle) });
@@ -238,7 +249,7 @@ fn own_sid() -> io::Result<String> {
 }
 
 /// Joins the pipe and gives it with the process that serves it, or None when nobody does.
-pub fn join_pipe(name: &str) -> io::Result<Option<(File, OwnedHandle)>> {
+fn open_pipe(name: &str) -> io::Result<Option<(File, OwnedHandle)>> {
     let pipe = loop {
         match OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(name) {
             Ok(pipe) => break pipe,
@@ -307,4 +318,179 @@ pub fn start_apart(program: &Path, argument: &str, handles: [&dyn AsRawHandle; 3
     });
     unsafe { DeleteProcThreadAttributeList(list) };
     started
+}
+
+pub type Pipe = File;
+pub type Process = OwnedHandle;
+pub type Guest = NamedPipeServer;
+pub const NULL: &str = "NUL";
+
+pub fn short_path(whole: PathBuf) -> PathBuf {
+    let short =
+        whole.to_str().and_then(|path| path.strip_prefix(r"\\?\")).filter(|path| path.as_bytes().get(1) == Some(&b':')).map(PathBuf::from);
+    short.unwrap_or(whole)
+}
+
+pub fn name(folder: &Path, task: &str) -> String {
+    format!("{}!{task}", folder.to_string_lossy().replace([':', '?'], "").replace('\\', "!"))
+}
+
+pub fn join_pipe(name: &str) -> io::Result<Option<(Pipe, Process)>> {
+    open_pipe(&format!(r"\\.\pipe\legatus!{name}"))
+}
+
+pub struct Listener {
+    name: String,
+    pipe: NamedPipeServer,
+}
+
+impl Listener {
+    pub fn bind(name: &str, _: &str) -> io::Result<Self> {
+        let name = format!(r"\\.\pipe\legatus!{name}");
+        let pipe = serve_pipe(&name, true).map_err(|why| match why.kind() {
+            io::ErrorKind::PermissionDenied => io::ErrorKind::AddrInUse.into(),
+            _ => why,
+        })?;
+        Ok(Self { name, pipe })
+    }
+
+    pub async fn accept(&mut self) -> io::Result<Option<Guest>> {
+        let joined = self.pipe.connect().await;
+        let guest = std::mem::replace(&mut self.pipe, serve_pipe(&self.name, false)?);
+        Ok(joined.ok().map(|()| guest))
+    }
+}
+
+impl Started {
+    pub fn warn_if_bound(&self, task: &str) {
+        if self.bound {
+            eprintln!("{task}: it ends with whoever started it, whose Windows job lets nothing go");
+        }
+    }
+}
+
+pub fn named(program: &str, name: &str) -> bool {
+    Path::new(program)
+        .file_name()
+        .is_some_and(|file| ["", ".exe", ".cmd", ".bat"].iter().any(|suffix| file.eq_ignore_ascii_case(format!("{name}{suffix}").as_str())))
+}
+
+pub fn agent(name: &str, environment: &[(String, Option<String>)]) -> Command {
+    let mut command = Command::new(as_a_shell_finds(name, environment));
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    command
+}
+
+pub fn scanner(program: OsString) -> crate::Result<Command> {
+    let mut command = Command::new(executable(program)?);
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    Ok(command)
+}
+
+/// Rust looks for programs that end in .exe alone, but many an agent is a script that npm has put into the path.
+fn as_a_shell_finds(name: &str, environment: &[(String, Option<String>)]) -> PathBuf {
+    let named = environment.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+    let folders = named.map_or_else(|| env::var_os("PATH"), |(_, value)| value.as_ref().map(Into::into)).unwrap_or_default();
+    let endings = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    let own = Path::new(name).extension().map(|_| "");
+    let is_path = name.contains(['/', '\\', ':']);
+    let mut places = env::split_paths(&folders).flat_map(|folder| {
+        let endings = own.into_iter().chain(endings.split(';'));
+        endings.map(move |ending| folder.join(format!("{name}{ending}"))).collect::<Vec<_>>()
+    });
+    if is_path { name.into() } else { places.find(|place| place.is_file()).unwrap_or_else(|| name.into()) }
+}
+
+#[cfg(test)]
+#[test]
+fn an_npm_launcher_is_found_by_name() {
+    let folder = env::current_exe().unwrap().with_file_name(format!("legatus-path-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("codex.cmd");
+    File::create(&path).unwrap();
+    let environment = [("PATH".into(), Some(folder.to_str().unwrap().into()))];
+    for name in ["codex", "codex.cmd"] {
+        assert!(as_a_shell_finds(name, &environment).as_os_str().eq_ignore_ascii_case(path.as_os_str()));
+        assert!(crate::holder::codex::is_server(&[name.into(), "app-server".into()]));
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(folder).unwrap();
+}
+
+pub fn ours(name: &str) -> bool {
+    [NOW, BEFORE, NEW].contains(&name) || name.starts_with(OLD)
+}
+
+/// The program, and the one before it as the way back. The others are there for a moment, or while agents still run in them.
+pub const NOW: &str = "legatus.exe";
+const BEFORE: &str = "legatus-before.exe";
+const NEW: &str = "legatus-new.exe";
+const OLD: &str = "legatus-old-";
+
+/// The program is never written over, only renamed, which also works while agents run in it.
+pub fn put(own: &Path, folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let [now, before, new] = [NOW, BEFORE, NEW].map(|name| folder.join(name));
+    // The same one again would take the place of the way back.
+    if now.exists() && fs::read(own)? == fs::read(&now)? {
+        return Ok(());
+    }
+    if is_same(own, &before) {
+        fs::rename(&before, &new)?;
+    } else {
+        fs::copy(own, &new)?;
+    }
+    if now.exists() {
+        make_room(folder, &before)?;
+        fs::rename(&now, &before)?;
+    }
+    fs::rename(&new, &now).inspect_err(|_| {
+        // Without this there would be no Legatus at all until somebody installs one again.
+        let _ = fs::rename(&before, &now);
+    })
+}
+
+/// Windows doesn't delete a program that runs. It gets another name then, and goes when the next one is installed.
+fn make_room(folder: &Path, before: &Path) -> io::Result<()> {
+    for file in files(folder)? {
+        if file.file_name().is_some_and(|name| name.to_string_lossy().starts_with(OLD)) {
+            let _ = fs::remove_file(file);
+        }
+    }
+    match fs::remove_file(before) {
+        Err(why) if why.kind() == io::ErrorKind::PermissionDenied => {
+            let mut free = (1..).map(|number| folder.join(format!("{OLD}{number}.exe"))).filter(|file| !file.exists());
+            fs::rename(before, free.next().expect("numbers don't run out"))
+        }
+        Err(why) if why.kind() != io::ErrorKind::NotFound => Err(why),
+        _ => Ok(()),
+    }
+}
+
+pub fn wait_for_commands(folder: &Path) -> io::Result<()> {
+    // What still runs is a command or a guard that is about to end.
+    loop {
+        let running = running_from(folder)?;
+        for process in &running {
+            wait_until_gone(process)?;
+        }
+        if running.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// The tasks whose agents the installed program holds, by the pipes that it serves.
+pub fn at_work(folder: &Path) -> io::Result<Vec<String>> {
+    let mut tasks = Vec::new();
+    for pipe in fs::read_dir(r"\\.\pipe\")?.flatten() {
+        if let Some(name) = pipe.file_name().to_str().filter(|name| name.starts_with("legatus!"))
+            && let Some((_, holder)) = open_pipe(&format!(r"\\.\pipe\{name}"))?
+            && runs_from(&holder, folder)
+        {
+            tasks.extend(name.rsplit('!').next().map(str::to_owned));
+        }
+    }
+    Ok(tasks)
 }

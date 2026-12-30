@@ -1030,16 +1030,18 @@ dependencies = [
 
 [[package]]
 name = "legatus"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "anthropic",
  "futures",
  "httpdate",
  "jiff 0.2.46",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "sse-stream",
  "tiny_http",
  "tokio",

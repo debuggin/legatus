@@ -25,6 +25,7 @@ impl Place {
     pub fn command(&self, arguments: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_legatus"));
         command.args(arguments).current_dir(&self.folder).env("LEGATUS_HOME", self.folder.join("home")).stdin(Stdio::null());
+        command.env("HOME", &self.folder).env("USERPROFILE", &self.folder);
         command.env("TEST_LEGATUS", env!("CARGO_BIN_EXE_legatus"));
         command.env("TEST_OUTSIDE", std::process::id().to_string());
         command
@@ -57,7 +58,7 @@ impl Place {
     pub fn alive(&self, task: &str) -> usize {
         let held = |ending| {
             let file = self.folder.join(self.session(task) + ending);
-            file.exists() && fs::File::open(file).is_err()
+            fs::File::open(file).is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
         };
         usize::from(held(".script")) + usize::from(held(".child"))
     }
@@ -90,7 +91,7 @@ pub fn until(what: &str, mut is: impl FnMut() -> bool) {
 
 pub fn agent() -> String {
     // Cargo builds the examples beside the program before it runs the tests.
-    let agent = PathBuf::from(env!("CARGO_BIN_EXE_legatus")).with_file_name("examples").join("test_agent.exe");
+    let agent = PathBuf::from(env!("CARGO_BIN_EXE_legatus")).with_file_name("examples").join(exe("test_agent"));
     agent.to_str().expect("a path in UTF-8").to_owned()
 }
 
@@ -106,4 +107,7 @@ pub fn succeeds(output: &Output) -> String {
 pub fn fails(output: &Output) -> String {
     assert_eq!(output.status.code(), Some(1), "{}{}", text(&output.stdout), text(&output.stderr));
     text(&output.stderr)
+}
+pub fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }

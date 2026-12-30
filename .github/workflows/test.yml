@@ -20,7 +20,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025, platform: windows-x64 }
+          - os: windows-2025
+            platform: windows-x64
+            scanner: windows_x64.zip
+            sha256: d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e
+          - os: ubuntu-24.04
+            platform: linux-x64
+            scanner: linux_x64.tar.gz
+            sha256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            scanner: linux_arm64.tar.gz
+            sha256: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+          - os: macos-26
+            platform: macos-arm64
+            scanner: darwin_arm64.tar.gz
+            sha256: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
+          - os: macos-26-intel
+            platform: macos-x64
+            scanner: darwin_x64.tar.gz
+            sha256: dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -31,29 +50,46 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
       - run: cargo fmt --all --check
-      - name: Get Gitleaks for the scan tests
+      - name: Get Gitleaks for the Windows scan tests
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Invoke-WebRequest https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_windows_x64.zip -OutFile scan.zip
-          if ((Get-FileHash scan.zip).Hash -ne 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e') { throw 'Gitleaks checksum mismatch' }
+          Invoke-WebRequest https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_${{ matrix.scanner }} -OutFile scan.zip
+          if ((Get-FileHash scan.zip).Hash -ne '${{ matrix.sha256 }}') { throw 'Gitleaks checksum mismatch' }
           "GITLEAKS_BIN=$PWD/gitleaks.exe" >> $env:GITHUB_ENV
           & "$env:SystemRoot/System32/tar.exe" -xf scan.zip gitleaks.exe
-      - name: Build, test and pack
-        shell: pwsh
+      - name: Get Gitleaks for the Linux and macOS scan tests
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_${{ matrix.scanner }}" -o scan
+          echo '${{ matrix.sha256 }}  scan' | shasum -a 256 -c -
+          tar -xzf scan gitleaks
+          echo "GITLEAKS_BIN=$PWD/gitleaks" >> "$GITHUB_ENV"
+      - name: Check the tag, build and test every target
+        shell: bash
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
-          if ($env:TAG -and $env:TAG -cne "v$version") { throw "Expected tag v$version" }
+          package=$(cargo pkgid --locked)
+          # Cargo prints either #VERSION or #legatus@VERSION, depending on the checkout folder.
+          version=${package##*[@#]}
+          if [[ -n $TAG && $TAG != "v$version" ]]; then echo "Expected tag v$version"; exit 1; fi
+          echo "ARCHIVE=legatus-$version-${{ matrix.platform }}" >> "$GITHUB_ENV"
           cargo build --locked --all-targets
           cargo test --locked --all-targets
           cargo build --locked --release
-          Compress-Archive target/release/legatus.exe, LICENSE "legatus-$version-${{ matrix.platform }}.zip"
+      - name: Pack the Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive target/release/legatus.exe, LICENSE "$env:ARCHIVE.zip"
+      - name: Pack the Unix executable with its permissions
+        if: runner.os != 'Windows'
+        run: tar -czf "$ARCHIVE.tar.gz" LICENSE -C target/release legatus
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: legatus-${{ matrix.platform }}
-          path: legatus-*-${{ matrix.platform }}.zip
+          path: legatus-*-${{ matrix.platform }}.*
           if-no-files-found: error
           retention-days: 1
 
@@ -66,7 +102,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: legatus-${{ matrix.platform }}
-      - name: Install, ask the installed program and uninstall
+      - name: Install, ask the installed program and uninstall on Windows
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -77,5 +114,28 @@ jobs:
           $program = "$env:USERPROFILE/.legatus/legatus.exe"
           & $program --version
           & $program help
+          Set-Content "$env:HOME/.legatus/config.toml" "private_words = []"
+          & $program usage 2026-01
+          Set-Content "$env:HOME/.legatus/agents/keep" "my work"
           & $program uninstall
           if (Test-Path $program) { throw 'Legatus is still installed' }
+          if ((Get-Content "$env:HOME/.legatus/config.toml") -ne "private_words = []") { throw 'Configuration changed' }
+          if ((Get-Content "$env:HOME/.legatus/agents/keep") -ne "my work") { throw 'Agent files were changed' }
+      - name: Install, ask the installed program and uninstall on Linux and macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export PATH=/usr/bin:/bin HOME="$PWD/home"
+          mkdir unpacked "$HOME"
+          tar -xzf legatus-*-${{ matrix.platform }}.tar.gz -C unpacked
+          ./unpacked/legatus install
+          program="$HOME/.legatus/legatus"
+          "$program" --version
+          "$program" help
+          echo "private_words = []" > "$HOME/.legatus/config.toml"
+          "$program" usage 2026-01
+          echo "my work" > "$HOME/.legatus/agents/keep"
+          "$program" uninstall
+          test ! -e "$program"
+          test "$(cat "$HOME/.legatus/config.toml")" = "private_words = []"
+          test "$(cat "$HOME/.legatus/agents/keep")" = "my work"

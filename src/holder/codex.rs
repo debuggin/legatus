@@ -2,7 +2,6 @@
 //! `codex app-server generate-json-schema` (0.180.0, initialize and v2).
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -10,10 +9,8 @@ use tokio::sync::mpsc;
 
 use super::{Event, Held, Live, Order, Pipes, Receipt, Record, Result, Starter};
 
-pub(super) fn is_server(command: &[String]) -> bool {
-    matches!(command, [program, mode, ..] if mode == "app-server"
-        && Path::new(program).file_name().is_some_and(|name|
-            ["codex", "codex.exe", "codex.cmd", "codex.bat"].iter().any(|candidate| name.eq_ignore_ascii_case(candidate))))
+pub(crate) fn is_server(command: &[String]) -> bool {
+    matches!(command, [program, mode, ..] if mode == "app-server" && crate::system::named(program, "codex"))
 }
 
 struct Server {

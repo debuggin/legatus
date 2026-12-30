@@ -1,8 +1,6 @@
 //! Claude Code's newline-delimited stream-json protocol. A result ends a prompt, but the
 //! same process can still be running a command and will answer its completion notification.
 
-use std::path::Path;
-
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -11,9 +9,7 @@ use tokio::sync::mpsc;
 use super::{Event, Held, Order, Pipes, Record, Result, Starter};
 
 pub(super) fn is_cli(command: &[String]) -> bool {
-    Path::new(&command[0]).file_name().is_some_and(|name| {
-        ["claude", "claude.exe", "claude.cmd", "claude.bat"].iter().any(|candidate| name.eq_ignore_ascii_case(candidate))
-    })
+    crate::system::named(&command[0], "claude")
 }
 
 pub(super) fn configure(command: &mut Command, order: &Order) -> Result<()> {

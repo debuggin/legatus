@@ -221,8 +221,8 @@ fn options_are_set_and_stay_set() {
 #[test]
 fn an_agent_goes_on_where_and_with_what_it_began() {
     let (place, elsewhere) = (Place::new("began"), Place::new("elsewhere"));
-    std::fs::copy(agent(), place.folder.join("copy.exe")).expect("a copy");
-    let start = ["start", "one", "--env", "TEST_WORD=named", "environment", "--", r".\copy.exe"];
+    std::fs::copy(agent(), place.folder.join(place::exe("copy"))).expect("a copy");
+    let start = ["start", "one", "--env", "TEST_WORD=named", "environment", "--", &place::exe("./copy")];
     succeeds(&place.command(&start).env("TEST_WORD", "first").env("TEST_KEY", "secret one").output().expect("it runs"));
     assert_eq!(succeeds(&place.run(&["wait", "one"])), "named, secret one");
     let mut say = place.command(&["say", "one", "environment"]);
@@ -243,9 +243,11 @@ fn an_agent_goes_on_where_and_with_what_it_began() {
 fn an_executable_is_found_on_the_agents_path() {
     let place = Place::new("found");
     std::fs::create_dir(place.folder.join("bin")).unwrap();
-    std::fs::copy(agent(), place.folder.join("bin/found-agent.exe")).unwrap();
-    let path = format!("PATH={};{}", place.folder.join("bin").display(), std::env::var("PATH").expect("a path"));
-    for name in ["found-agent", "found-agent.exe"] {
+    std::fs::copy(agent(), place.folder.join(place::exe("bin/found-agent"))).unwrap();
+    let paths = std::env::var_os("PATH").unwrap();
+    let paths = std::env::join_paths(std::iter::once(place.folder.join("bin")).chain(std::env::split_paths(&paths))).unwrap();
+    let path = format!("PATH={}", paths.to_str().unwrap());
+    for name in ["found-agent", &place::exe("found-agent")] {
         succeeds(&place.run(&["start", "one", "--env", &path, "hello", "--", name]));
         assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard hello");
     }

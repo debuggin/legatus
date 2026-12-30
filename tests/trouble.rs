@@ -2,74 +2,19 @@
 
 mod place;
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::process::{Child, Command, Stdio};
-use std::ptr::null;
+use std::fs;
+use std::io::{Read, Write};
+use std::process::{Child, Stdio};
 
 use place::{Place, agent, fails, succeeds, text, until};
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
-};
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+
+#[cfg_attr(windows, path = "trouble/windows.rs")]
+#[cfg_attr(unix, path = "trouble/unix.rs")]
+mod system;
 
 impl Place {
     fn background(&self, arguments: &[&str]) -> Child {
         self.command(arguments).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("legatus runs")
-    }
-
-    fn kill_the_holder(&self, task: &str) {
-        let holder = self.record(task)["holder"].as_u64().unwrap() as u32;
-        unsafe {
-            let process = OpenProcess(PROCESS_TERMINATE, 0, holder);
-            assert!(!process.is_null());
-            let process = OwnedHandle::from_raw_handle(process);
-            assert_ne!(TerminateProcess(process.as_raw_handle(), 1), 0);
-        }
-    }
-}
-
-/// A shell in a Windows job, as programs that start agents have it.
-struct Shell {
-    shell: Child,
-    job: OwnedHandle,
-}
-
-impl Shell {
-    fn new(place: &Place, lets_go: bool) -> Shell {
-        let mut shell = Command::new(agent());
-        shell.args(["launch", env!("CARGO_BIN_EXE_legatus")]).current_dir(&place.folder).env("LEGATUS_HOME", place.folder.join("home"));
-        shell.env("TEST_OUTSIDE", std::process::id().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let shell = shell.spawn().expect("the launcher runs");
-        let job = unsafe {
-            let job = CreateJobObjectW(null(), null());
-            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            limits.BasicLimitInformation.LimitFlags = if lets_go { JOB_OBJECT_LIMIT_BREAKAWAY_OK } else { 0 };
-            let size = size_of_val(&limits) as u32;
-            assert_ne!(SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size), 0);
-            assert_ne!(AssignProcessToJobObject(job, shell.as_raw_handle()), 0);
-            OwnedHandle::from_raw_handle(job)
-        };
-        Shell { shell, job }
-    }
-
-    /// Starts an agent from the shell and then ends all that is in its job. Gives what the shell said.
-    fn start_and_end(mut self, task: &str, words: &str, place: &Place) -> String {
-        let line = serde_json::to_string(&["start", task, words, "--", &agent()]).unwrap();
-        writeln!(self.shell.stdin.as_mut().expect("piped"), "{line}").unwrap();
-        let mut output = BufReader::new(self.shell.stdout.take().expect("piped"));
-        let mut said = String::new();
-        while !said.contains("it works") {
-            assert_ne!(output.read_line(&mut said).expect("text"), 0, "{said}");
-        }
-        place.until_the_script_runs(task);
-        assert_ne!(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) }, 0);
-        self.shell.wait().expect("it ends");
-        self.shell.stderr.take().expect("piped").read_to_string(&mut said).expect("text");
-        said
     }
 }
 
@@ -103,8 +48,7 @@ fn a_stop_ends_what_has_left_the_job() {
 #[test]
 fn an_agent_outlives_the_shell_that_started_it() {
     let place = Place::new("outlives");
-    let said = Shell::new(&place, true).start_and_end("one", "work", &place);
-    assert!(!said.contains("it ends with whoever"), "{said}");
+    system::end_shell(&place);
     assert_eq!(place.alive("one"), 2);
     succeeds(&place.run(&["say", "one", "enough"]));
     assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard enough");
@@ -114,11 +58,7 @@ fn an_agent_outlives_the_shell_that_started_it() {
 #[test]
 fn a_turn_that_nobody_could_end_is_ended_by_the_next_command() {
     let place = Place::new("off");
-    for task in ["one", "two", "three"] {
-        let said = Shell::new(&place, false).start_and_end(task, "leave", &place);
-        assert!(said.contains("it ends with whoever started it"), "{said}");
-        assert_eq!((place.turn(task).as_str(), place.alive(task)), ("open", 2), "whoever is outside every job runs on");
-    }
+    system::interrupt(&place);
     assert!(fails(&place.run(&["wait", "one"])).contains("how its turn ended is not known"));
     assert_eq!((place.turn("one").as_str(), place.alive("one")), ("over, closed", 0));
     succeeds(&place.run(&["say", "two", "recall"]));
@@ -137,7 +77,10 @@ fn an_agent_that_goes_away_is_named_and_can_be_taken_up_again() {
         place.start("one", words);
         until("its end is written down", || place.record("one")["ended"] != "");
         let why = fails(&place.run(&["wait", "one"]));
-        assert!(why.contains("the agent ended before its turn did (exit code: 7)") && why.contains(&place.session("one")), "{why}");
+        assert!(
+            why.contains(&format!("the agent ended before its turn did ({})", system::exit(7))) && why.contains(&place.session("one")),
+            "{why}"
+        );
         assert_eq!((place.turn("one").as_str(), place.alive("one")), ("over, closed", 0));
         assert_eq!(fails(&place.run(&["wait", "one"])), why, "a second wait");
         succeeds(&place.run(&["say", "one", "recall"]));
@@ -178,7 +121,7 @@ fn an_agent_that_cannot_begin_says_why() {
     let why = start("locked");
     assert!(why.contains("not signed in"), "{why}");
     let why = start("other");
-    assert!(why.contains("the agent ended before its turn did (exit code: 0)") && why.contains("one.log"), "{why}");
+    assert!(why.contains(&format!("the agent ended before its turn did ({})", system::exit(0))) && why.contains("one.log"), "{why}");
     assert!(fs::read_to_string(place.file("one", "log")).expect("a log").contains("this is no ACP"));
     assert!(fails(&place.run(&["wait", "one"])).contains("no agent has worked on it"));
 }
@@ -208,13 +151,7 @@ fn lines_that_are_no_acp_or_very_long_do_no_harm() {
 #[test]
 fn a_log_that_cannot_be_written_does_not_end_the_turn() {
     let place = Place::new("log");
-    place.start("one", "work");
-    place.until_the_script_runs("one");
-    // As with a full disk, each write fails from here on.
-    let log = File::open(place.file("one", "log")).expect("a log");
-    log.lock().expect("a lock");
-    until("words without a log", || succeeds(&place.run(&["read", "one"])).starts_with("working\none: at work, "));
-    succeeds(&place.run(&["say", "one", "enough"]));
+    system::block_log(&place);
     let waited = place.run(&["wait", "one"]);
     assert_eq!(succeeds(&waited), "heard enough");
     assert!(text(&waited.stderr).contains("its log has gaps"), "{}", text(&waited.stderr));
@@ -224,14 +161,13 @@ fn a_log_that_cannot_be_written_does_not_end_the_turn() {
 fn a_record_that_somebody_reads_or_that_cannot_be_written_is_told_from_a_good_one() {
     let place = Place::new("record");
     place.start("one", "work");
-    // Most programs that read a file keep others from replacing it.
-    let reader = OpenOptions::new().read(true).share_mode(3).open(place.file("one", "json")).expect("a record");
+    let reader = system::reader(&place);
     succeeds(&place.run(&["say", "one", "enough"]));
     assert_eq!(succeeds(&place.run(&["wait", "one"])), "heard enough");
     drop(reader);
 
     succeeds(&place.run(&["say", "one", "work"]));
-    let new = OpenOptions::new().create(true).write(true).truncate(true).share_mode(0).open(place.file("one", "json.new")).expect("it");
+    let new = system::block_record(&place);
     succeeds(&place.run(&["say", "one", "enough"]));
     let why = fails(&place.run(&["wait", "one"]));
     assert!(why.contains("could not write that down"), "{why}");
@@ -317,9 +253,7 @@ fn read_does_not_send_an_unknown_request_to_an_older_holder() {
 fn an_older_version_is_understood_and_understands() {
     let place = Place::new("older");
     place.start("one", "work");
-    let folder = place.folder.join("home").canonicalize().expect("a folder");
-    let folder = folder.to_str().expect("a path").trim_start_matches(r"\\?\").replace(':', "").replace('\\', "!");
-    let mut pipe = OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\legatus!{folder}!one")).expect("the holder's pipe");
+    let mut pipe = system::join(&place);
     pipe.write_all(b"{\"Say\":\"more\"}\n").expect("it reads");
     let mut answer = [0];
     pipe.read_exact(&mut answer).expect("an answer");

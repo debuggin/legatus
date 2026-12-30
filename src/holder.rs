@@ -2,14 +2,14 @@
 //! serves the pipe on which the short commands join. It ends with the agent's turn, and takes along all that the agent started.
 
 mod claude;
-mod codex;
+pub(crate) mod codex;
 mod messages;
 
 pub(crate) use messages::Live;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::{Pin, pin};
 use std::process::{ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,13 +31,12 @@ use agent_client_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::guard::{Guard, Watch};
 use crate::record::{Place, Record};
-use crate::{Result, system_windows as system};
+use crate::{Result, system};
 
 /// What a holder is started with, one line of JSON on its standard input.
 #[derive(Serialize, Deserialize)]
@@ -172,8 +171,8 @@ impl Held {
 
 async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     let place = Place::of(&order.task)?;
-    let pipe = system::serve_pipe(&place.pipe(), true).map_err(|why| match why.kind() {
-        io::ErrorKind::PermissionDenied => "its agent runs already; say gives it words".into(),
+    let pipe = system::Listener::bind(&place.name(), place.task()).map_err(|why| match why.kind() {
+        io::ErrorKind::AddrInUse => "its agent runs already; say gives it words".into(),
         _ => format!("its pipe could not be made: {why}"),
     })?;
     // From here on the task is this holder's alone.
@@ -190,7 +189,7 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
         let (tell, events) = mpsc::unbounded_channel();
         let (end, ended) = oneshot::channel();
         let (progress, updates) = watch::channel(String::new());
-        tokio::spawn(serve(place.pipe(), pipe, tell, end, live.clone(), Some(updates)));
+        tokio::spawn(serve(pipe, tell, end, live.clone(), Some(updates)));
         return crate::api::run(place, order, previous, starter, events, ended, (progress, live)).await;
     }
     let left = previous.filter(|kept| kept.open);
@@ -202,8 +201,7 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     // The guard is not in the job, or it would end with it.
     let guard = Guard::start(&watch).map_err(|why| format!("its guard could not be started: {why}"))?;
     // Letting go of the job ends this process too, so nobody ever does.
-    let job: &'static system::Job =
-        Box::leak(Box::new(system::Job::enter().map_err(|why| format!("no Windows job for the agent: {why}"))?));
+    let job: &'static system::Job = Box::leak(Box::new(system::Job::enter()?));
     if left.is_some() {
         system::end_family(None, &place.mark()).map_err(|why| format!("what its last agent started may still run: {why}"))?;
     }
@@ -223,7 +221,7 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
     }
     let (tell, events) = mpsc::unbounded_channel();
     let (end, ended) = oneshot::channel();
-    tokio::spawn(serve(place.pipe(), pipe, tell.clone(), end, live.clone(), None));
+    tokio::spawn(serve(pipe, tell.clone(), end, live.clone(), None));
     let held = Held { order, place, left, live, mark: watch.mark, job, alone: Arc::default() };
     let done = tokio::select! {
         done = work(&held, tell, events, starter) => done,
@@ -244,30 +242,21 @@ async fn run(order: Order, starter: &mut Starter) -> Result<()> {
 }
 
 /// Lets the short commands in, each on a pipe of its own.
-async fn serve(
-    name: String,
-    mut pipe: NamedPipeServer,
-    tell: Events,
-    end: oneshot::Sender<()>,
-    live: Live,
-    updates: Option<watch::Receiver<String>>,
-) {
+async fn serve(mut pipe: system::Listener, tell: Events, end: oneshot::Sender<()>, live: Live, updates: Option<watch::Receiver<String>>) {
     let end = Arc::new(Mutex::new(Some(end)));
     loop {
-        let joined = pipe.connect().await;
-        let next = match system::serve_pipe(&name, false) {
-            Ok(next) => next,
+        match pipe.accept().await {
+            Ok(Some(guest)) => {
+                tokio::spawn(answer(guest, tell.clone(), end.clone(), live.clone(), updates.clone()));
+            }
+            Ok(None) => continue,
             Err(why) => return eprintln!("legatus: nobody can join any more: {why}"),
-        };
-        let guest = mem::replace(&mut pipe, next);
-        if joined.is_ok() {
-            tokio::spawn(answer(guest, tell.clone(), end.clone(), live.clone(), updates.clone()));
         }
     }
 }
 
 async fn answer(
-    pipe: NamedPipeServer,
+    pipe: system::Guest,
     tell: Events,
     end: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     live: Live,
@@ -331,7 +320,7 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     let Held { order, place, .. } = held;
     // A program that was named by a path from here is found again from here, wherever it is spoken to.
     env::set_current_dir(&order.folder).map_err(|why| format!("{}: {why}", order.folder.display()))?;
-    let mut command = Command::new(as_a_shell_finds(&order.agent[0], &order.environment));
+    let mut command = system::agent(&order.agent[0], &order.environment);
     command.args(&order.agent[1..]).stdin(Stdio::piped()).stdout(Stdio::piped());
     let claude = claude::is_cli(&order.agent);
     if claude {
@@ -347,8 +336,7 @@ async fn work(held: &Held, tell: Events, events: mpsc::UnboundedReceiver<Event>,
     let mut marks = env::var_os(system::AGENTS).unwrap_or_default();
     marks.push(&held.mark);
     command.env(system::AGENTS, marks);
-    // The agent gets a console without a window, and what it starts shares that.
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+
     let mut agent = command.spawn().map_err(|why| format!("{}: {why}", order.agent[0]))?;
     let (Some(input), Some(output)) = (agent.stdin.take(), agent.stdout.take()) else { unreachable!("both are piped") };
     let log = OpenOptions::new().create(true).append(true).open(place.file("log")).map_err(|why| format!("log: {why}"))?;
@@ -440,20 +428,6 @@ async fn acp(
         .connect_with(Lines::new(pipes.to, pipes.from), async |agent| converse(&agent, held, tell, events, starter, record).await)
         .await
         .map_err(|why| told(&why))
-}
-
-/// Rust looks for programs that end in .exe alone, but many an agent is a script that npm has put into the path.
-fn as_a_shell_finds(name: &str, environment: &[(String, Option<String>)]) -> PathBuf {
-    let named = environment.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case("PATH"));
-    let folders = named.map_or_else(|| env::var_os("PATH"), |(_, value)| value.as_ref().map(Into::into)).unwrap_or_default();
-    let endings = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-    let own = Path::new(name).extension().map(|_| "");
-    let is_path = name.contains(['/', '\\', ':']);
-    let mut places = env::split_paths(&folders).flat_map(|folder| {
-        let endings = own.into_iter().chain(endings.split(';'));
-        endings.map(move |ending| folder.join(format!("{name}{ending}"))).collect::<Vec<_>>()
-    });
-    if is_path { name.into() } else { places.find(|place| place.is_file()).unwrap_or_else(|| name.into()) }
 }
 
 /// An agent that is not signed in says so in an error of its own.
@@ -826,21 +800,6 @@ fn lines(input: ChildStdin, output: ChildStdout, log: File, tell: Events, gone: 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_npm_launcher_is_found_by_name() {
-        let folder = env::current_exe().unwrap().with_file_name(format!("legatus-path-{}", std::process::id()));
-        std::fs::create_dir(&folder).unwrap();
-        let path = folder.join("codex.cmd");
-        File::create(&path).unwrap();
-        let environment = [("PATH".into(), Some(folder.to_str().unwrap().into()))];
-        for name in ["codex", "codex.cmd"] {
-            assert!(as_a_shell_finds(name, &environment).as_os_str().eq_ignore_ascii_case(path.as_os_str()));
-            assert!(codex::is_server(&[name.into(), "app-server".into()]));
-        }
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(folder).unwrap();
-    }
 
     fn said(text: &str, id: Option<&str>) -> SessionUpdate {
         SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)).message_id(id.map(MessageId::new)))

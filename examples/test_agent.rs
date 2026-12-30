@@ -13,11 +13,13 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
+#[cfg_attr(windows, path = "test_agent/windows.rs")]
+#[cfg_attr(unix, path = "test_agent/unix.rs")]
+mod system;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::ptr::{null, null_mut};
+use system::start_outside;
+
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -34,10 +36,6 @@ use agent_client_protocol::{
     Agent, Client, Error, JsonRpcRequest, JsonRpcResponse, Result, Stdio as Standard, on_receive_notification, on_receive_request,
 };
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute,
-};
 
 /// The turn that is open, with whether it can be cancelled.
 type Turn = Arc<Mutex<Option<(Responder<PromptResponse>, bool)>>>;
@@ -64,6 +62,8 @@ fn main() -> Result<()> {
             let args: Vec<String> = serde_json::from_str(&line).unwrap();
             let status = Command::new(&arguments[2]).args(args).stdin(Stdio::null()).status().unwrap();
             assert!(status.success());
+            // The test ends this launcher after the agent has started.
+            io::stdin().read_line(&mut line).unwrap();
             Ok(())
         }
         Some("script") => run_script(Path::new(&arguments[2]), true),
@@ -84,9 +84,10 @@ fn main() -> Result<()> {
     }
 }
 
-/// Lives until it is ended, and as long as it lives nobody else can open its file.
+/// Lives until it is ended, and as long as it lives nobody else can lock its file.
 fn run_script(file: &Path, with_child: bool) -> Result<()> {
-    let held = OpenOptions::new().create(true).write(true).truncate(false).share_mode(0).open(file).map_err(Error::into_internal_error)?;
+    let held = OpenOptions::new().create(true).write(true).truncate(false).open(file).map_err(Error::into_internal_error)?;
+    held.lock().map_err(Error::into_internal_error)?;
     if with_child {
         start("child", &file.with_extension("child")).map_err(Error::into_internal_error)?;
     }
@@ -98,31 +99,6 @@ fn run_script(file: &Path, with_child: bool) -> Result<()> {
 
 fn start(what: &str, file: &Path) -> io::Result<()> {
     Command::new(std::env::current_exe()?).arg(what).arg(file).stdin(Stdio::null()).stdout(Stdio::null()).spawn().map(drop)
-}
-
-/// Starts a program that is not in this one's job but in that of the process whose number stands in TEST_OUTSIDE.
-fn start_outside(what: &str, file: &Path) -> io::Result<()> {
-    let wide = |text: &Path| -> Vec<u16> { text.as_os_str().encode_wide().chain([0]).collect() };
-    let outside = std::env::var("TEST_OUTSIDE").ok().and_then(|id| id.parse().ok()).ok_or(io::ErrorKind::NotFound)?;
-    let program = std::env::current_exe()?;
-    let file = std::path::absolute(file)?;
-    let mut line = wide(Path::new(&format!("\"{}\" {what} \"{}\"", program.display(), file.display())));
-    let done = unsafe {
-        let parent = OpenProcess(PROCESS_CREATE_PROCESS, 0, outside);
-        let mut size = 0;
-        InitializeProcThreadAttributeList(null_mut(), 1, 0, &raw mut size);
-        let mut attributes = vec![0usize; size.div_ceil(size_of::<usize>())];
-        let list = attributes.as_mut_ptr().cast();
-        InitializeProcThreadAttributeList(list, 1, 0, &raw mut size);
-        let kind = PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize;
-        UpdateProcThreadAttribute(list, 0, kind, (&raw const parent).cast(), size_of_val(&parent), null_mut(), null());
-        let mut how = STARTUPINFOEXW { lpAttributeList: list, ..Default::default() };
-        how.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        let mut made = PROCESS_INFORMATION::default();
-        let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
-        CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, flags, null(), null(), &raw const how.StartupInfo, &raw mut made)
-    };
-    if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 fn file(session: &SessionId, ending: &str) -> PathBuf {

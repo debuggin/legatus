@@ -6,7 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use place::{Place, agent, fails, succeeds, until};
+use place::{Place, agent, exe, fails, succeeds, until};
+#[cfg_attr(windows, path = "install/windows.rs")]
+#[cfg_attr(unix, path = "install/unix.rs")]
+mod system;
+#[cfg_attr(target_os = "macos", path = "install/macos.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "install/copy.rs")]
+mod version;
 
 struct Trial {
     place: Place,
@@ -28,17 +34,23 @@ impl Trial {
         names
     }
 
-    /// The program as it is built. More bytes at its end make it another version that runs.
+    /// A distinct executable for each version.
     fn build(&self, version: &str) -> PathBuf {
-        let program = self.place.folder.join(format!("built-{version}.exe"));
-        fs::write(&program, [&fs::read(env!("CARGO_BIN_EXE_legatus")).expect("the program"), version.as_bytes()].concat()).expect("a copy");
+        let program = self.place.folder.join(exe(&format!("built-{version}")));
+        fs::copy(env!("CARGO_BIN_EXE_legatus"), &program).unwrap();
+        version::identify(&program, version);
         program
     }
 
     /// Without LEGATUS_HOME, so that everything is in the home folder.
     fn run(&self, program: &Path, arguments: &[&str]) -> Output {
         let mut command = Command::new(program);
-        command.args(arguments).current_dir(&self.place.folder).env_remove("LEGATUS_HOME").env("USERPROFILE", &self.place.folder);
+        command
+            .args(arguments)
+            .current_dir(&self.place.folder)
+            .env_remove("LEGATUS_HOME")
+            .env("USERPROFILE", &self.place.folder)
+            .env("HOME", &self.place.folder);
         command.output().expect("legatus runs")
     }
 }
@@ -55,11 +67,12 @@ impl Drop for Trial {
 fn a_newer_version_serves_the_agents_of_the_one_before() {
     let trial = Trial::new("install");
     let (first, second, third) = (trial.build("1"), trial.build("22"), trial.build("333"));
-    let length =
-        |name: &str| fs::metadata(trial.installed(name)).map_or(0, |file| file.len()) - fs::metadata(&first).expect("a file").len();
-    assert!(succeeds(&trial.run(&first, &["install"])).contains("legatus.exe"));
-    let legatus = trial.installed("legatus.exe");
-    for task in ["one", "two"] {
+    let check = |name: &str, expected: &Path| {
+        assert!(fs::read(trial.installed(&exe(name))).unwrap() == fs::read(expected).unwrap(), "wrong version of {name}");
+    };
+    assert!(succeeds(&trial.run(&first, &["install"])).contains(&exe("legatus")));
+    let legatus = trial.installed(&exe("legatus"));
+    for task in ["one", "two", "three"] {
         succeeds(&trial.run(&legatus, &["start", task, "work", "--", &agent()]));
     }
 
@@ -68,9 +81,18 @@ fn a_newer_version_serves_the_agents_of_the_one_before() {
         // The same one again is no newer one, and leaves the way back.
         succeeds(&trial.run(version, &["install"]));
     }
-    // The first is still there, since agents work in it.
-    assert_eq!(trial.names(), ["agents", "legatus-before.exe", "legatus-old-1.exe", "legatus.exe"]);
-    assert_eq!((length("legatus.exe"), length("legatus-before.exe")), (2, 1));
+    assert_eq!(trial.names(), system::during_update());
+    check("legatus", &third);
+    check("legatus-before", &second);
+    // The guard of the first version must still be able to launch a holder
+    // to close the interrupted turn, without a command doing it for it.
+    succeeds(&trial.run(&legatus, &["stop", "three", "--now"]));
+    until("the original guard settles the turn", || {
+        let errors = fs::read_to_string(trial.installed("agents/three.err")).unwrap();
+        assert!(!errors.contains("could not be ended"), "{errors}");
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(trial.installed("agents/three.json")).unwrap()).unwrap();
+        record["open"] == false
+    });
     assert!(fails(&trial.run(&legatus, &["start", "one", "work", "--", &agent()])).contains("runs already"));
     succeeds(&trial.run(&legatus, &["say", "one", "enough"]));
     assert_eq!(succeeds(&trial.run(&legatus, &["wait", "one"])), "heard enough");
@@ -78,12 +100,13 @@ fn a_newer_version_serves_the_agents_of_the_one_before() {
     succeeds(&trial.run(&legatus, &["say", "two", "recall"]));
     assert_eq!(succeeds(&trial.run(&legatus, &["wait", "two"])), "work, recall");
 
-    succeeds(&trial.run(&trial.installed("legatus-before.exe"), &["install"]));
-    assert_eq!((length("legatus.exe"), length("legatus-before.exe")), (1, 2), "the way back");
+    succeeds(&trial.run(&trial.installed(&exe("legatus-before")), &["install"]));
+    check("legatus", &second);
+    check("legatus-before", &third);
     until("the first version is not needed any more", || {
         succeeds(&trial.run(&first, &["install"]));
         succeeds(&trial.run(&second, &["install"]));
-        trial.names() == ["agents", "legatus-before.exe", "legatus.exe"]
+        trial.names() == system::after_update()
     });
     assert!(fails(&trial.run(&legatus, &["install"])).contains("the installed Legatus itself"));
 }
@@ -94,7 +117,7 @@ fn taking_it_out_leaves_agents_at_work_and_what_was_kept_of_them() {
     let build = trial.build("1");
     assert!(succeeds(&trial.run(&build, &["uninstall"])).contains("is not installed"));
     succeeds(&trial.run(&build, &["install"]));
-    let legatus = trial.installed("legatus.exe");
+    let legatus = trial.installed(&exe("legatus"));
     succeeds(&trial.run(&legatus, &["uninstall"]));
     assert!(!trial.installed("").exists());
 

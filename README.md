@@ -36,24 +36,34 @@ A *legatus* was an envoy of Rome, who carried words there and brought the answer
 
 ## Start it
 
-**Legatus runs on Windows only.** It doesn't yet run on Linux or macOS.
-
 ### Install from a release
 
-On Windows x64, download the zip ending in `-windows-x64.zip` from the
-[latest release](https://github.com/debuggin/legatus/releases/latest). You can check the download
-by comparing its SHA-256 hash with the line for that file in `SHA256SUMS`.
-Extract the zip, open PowerShell in the extracted folder and run
+Find your system and processor in the [release files](https://github.com/debuggin/legatus/releases/latest).
+Compare the SHA-256 hash of the download with its entry in `SHA256SUMS`.
+Extract the archive, open a shell in the extracted folder and run the install command below.
+If the release predates your platform, [build from source](#build-from-source).
 
-```powershell
-./legatus.exe install
-```
+| System | Archive ending | Install |
+|---|---|---|
+| Windows x64 | `-windows-x64.zip` | `./legatus.exe install` |
+| Linux x64 | `-linux-x64.tar.gz` | `./legatus install` |
+| Linux arm64 | `-linux-arm64.tar.gz` | `./legatus install` |
+| macOS Apple silicon | `-macos-arm64.tar.gz` | `./legatus install` |
+| macOS Intel | `-macos-x64.tar.gz` | `./legatus install` |
+
+Linux releases are built on Ubuntu 24.04 with OpenSSL 3. Legatus uses `/proc` and
+process file descriptors (Linux 5.3 or later). On Linux and macOS, `uname -m`
+reports `x86_64` for x64 and `aarch64` or `arm64` for arm64.
 
 ### Build from source
 
-You need Git and Rust 1.101 or newer. Rust in turn needs the workload *Desktop development with C++* of Visual Studio
-Build Tools, for the libraries of Windows. If Cargo says that `trim-paths` is required, your Rust is too old:
-`rustup update stable`.
+You need Git and Rust 1.101 or newer. If Cargo says that `trim-paths` is required, run `rustup update stable`.
+
+| System | Build prerequisites |
+|---|---|
+| Windows | Visual Studio Build Tools with *Desktop development with C++* |
+| Linux | A C toolchain, pkg-config and the OpenSSL development package (`libssl-dev` on Ubuntu) |
+| macOS | Xcode Command Line Tools |
 
 ```sh
 git clone https://github.com/debuggin/legatus.git
@@ -74,11 +84,7 @@ Run `legatus --version` to check which version you installed.
 Install the agent you want and sign in with its own command-line program. These commands use the same quoting
 in PowerShell, Bash and Zsh. Run them in the folder where you want the agent to work.
 
-| Platform | Running the examples |
-|---|---|
-| Windows | Run them in PowerShell or Git Bash with Legatus and the agent on your `PATH`. |
-| Linux | The holder uses Windows named pipes and jobs. There is no native Linux build. |
-| macOS | The same Windows dependencies prevent a native macOS build. |
+Put Legatus and the agent on your `PATH`. You can also give the full path to the agent after `--`.
 
 ### Codex
 
@@ -214,7 +220,6 @@ it kept of your agents stays in `~/.legatus/agents` until you delete it.
 
 ## What it doesn't do
 
-- It runs on Windows only.
 - Command-line agents can read files themselves. For a chat model Legatus appends text files to your message. It sends no images and runs no model tools.
 - `wait` shows no intermediate answers. Use `read` to see what the agent has said so far.
   The [log](docs/commands.md#what-is-kept-of-an-agent) keeps the conversation.
@@ -263,10 +268,13 @@ Most of what legatus does follows from burying them properly. A stop is somethin
 
 ## Build and test
 
-`cargo test --locked` exercises the Rust stand-ins for Codex, Claude Code and ACP agents in `examples/` and a loopback chat server. It needs
+Run `cargo build --locked --all-targets` followed by `cargo test --locked --all-targets`.
+The suite exercises the Rust stand-ins for Codex, Claude Code and ACP agents in `examples/` and a loopback chat server. It needs
 Gitleaks on your PATH for the scan tests. It needs neither an account nor an outside service.
 
-On Windows x64 the workflow tests every push to `main`, then installs and removes the packaged program on a fresh machine.
+The [Tests workflow](https://github.com/debuggin/legatus/actions/workflows/test.yml) runs the suite on all five platforms
+on each push to `main`. A fresh machine for each platform installs the archive, runs the installed program and removes it.
+Check the run for your commit for native results, including both Macs and Linux arm64.
 
 ## Licence
 

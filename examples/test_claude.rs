@@ -1,4 +1,4 @@
-//! A Claude Code stream for the command tests. Run as claude.exe in a private folder.
+//! A Claude Code stream for the command tests. Run as claude in a private folder.
 
 use std::io::{self, BufRead};
 

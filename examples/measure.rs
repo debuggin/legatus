@@ -2,17 +2,17 @@
 //! `target/release/examples/measure`. Every agent works in a folder of its own beside this program, which goes at the end.
 
 use std::fs;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::System::ProcessStatus::{K32EnumProcesses, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
-use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
-};
+#[cfg_attr(windows, path = "measure/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "measure/linux.rs")]
+#[cfg_attr(target_os = "macos", path = "measure/macos.rs")]
+mod system;
+use system::load;
 
 struct Place {
     legatus: PathBuf,
@@ -43,11 +43,8 @@ impl Place {
 
     /// Holders and guards together.
     fn all(&self) -> Vec<Load> {
-        let mut ids = vec![0u32; 1 << 16];
-        let mut filled = 0;
-        unsafe { K32EnumProcesses(ids.as_mut_ptr(), size_of_val(ids.as_slice()) as u32, &raw mut filled) };
         let of_ours = |id: &u32| load(*id).filter(|(program, _)| program.to_lowercase() == self.legatus.to_string_lossy().to_lowercase());
-        ids[..filled as usize / 4].iter().filter_map(of_ours).map(|(_, load)| load).collect()
+        system::processes().iter().filter_map(of_ours).map(|(_, load)| load).collect()
     }
 }
 
@@ -58,30 +55,9 @@ fn said(output: &Output) -> String {
 
 #[derive(Clone, Copy)]
 struct Load {
-    /// Memory that is this process's alone.
+    /// Process memory in MiB (private bytes on Windows, resident on Unix).
     memory: f64,
     processor: Duration,
-}
-
-fn load(id: u32) -> Option<(String, Load)> {
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, id) };
-    if process.is_null() {
-        return None;
-    }
-    let process = unsafe { OwnedHandle::from_raw_handle(process) };
-    let handle = process.as_raw_handle();
-    let (mut name, mut length) = ([0; 1024], 1024);
-    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
-    let [mut made, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
-    let known = unsafe {
-        QueryFullProcessImageNameW(handle, 0, name.as_mut_ptr(), &raw mut length) != 0
-            && K32GetProcessMemoryInfo(handle, (&raw mut counters).cast(), size_of_val(&counters) as u32) != 0
-            && GetProcessTimes(handle, &raw mut made, &raw mut ended, &raw mut kernel, &raw mut user) != 0
-    };
-    let nanoseconds = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)) * 100;
-    let processor = Duration::from_nanos(nanoseconds(kernel) + nanoseconds(user));
-    let memory = counters.PrivateUsage as f64 / f64::from(1 << 20);
-    known.then(|| (String::from_utf16_lossy(&name[..length as usize]), Load { memory, processor }))
 }
 
 /// The middle one and the longest, in milliseconds.
@@ -214,8 +190,8 @@ fn main() {
     let examples = own.parent().expect("a folder");
     let folder = examples.join(format!("measure-{}", std::process::id()));
     fs::create_dir_all(folder.join("home")).expect("a folder");
-    let legatus = examples.parent().expect("a folder").join("legatus.exe");
-    let place = Place { legatus, agent: examples.join("test_agent.exe"), folder };
+    let legatus = examples.parent().expect("a folder").join(format!("legatus{}", std::env::consts::EXE_SUFFIX));
+    let place = Place { legatus, agent: examples.join(format!("test_agent{}", std::env::consts::EXE_SUFFIX)), folder };
     let updates = std::env::args().nth(1).map_or(5_000_000, |count| count.parse().expect("the number of updates in the long turn"));
     alone(&place);
     at_rest(&place);

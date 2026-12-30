@@ -1,4 +1,4 @@
-//! A small Codex app-server for the command tests. Run as codex.exe in a private test folder.
+//! A small Codex app-server for the command tests. Run as codex in a private test folder.
 
 use std::io::{self, BufRead};
 

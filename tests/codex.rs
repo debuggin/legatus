@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 fn server(name: &str) -> Place {
     let place = Place::new(name);
-    let example = Path::new(env!("CARGO_BIN_EXE_legatus")).with_file_name("examples/test_codex.exe");
-    fs::copy(example, place.folder.join("codex.exe")).unwrap();
+    let example = Path::new(env!("CARGO_BIN_EXE_legatus")).with_file_name(place::exe("examples/test_codex"));
+    fs::copy(example, place.folder.join(place::exe("codex"))).unwrap();
     place
 }
 
@@ -27,7 +27,7 @@ fn start(place: &Place, words: &str) {
         "high",
         words,
         "--",
-        r".\codex.exe",
+        &place::exe("./codex"),
         "app-server",
     ]));
 }
@@ -97,14 +97,14 @@ fn messages_and_receipts_can_arrive_either_side_of_the_turn_reply() {
 fn mismatches_and_errors_reach_the_right_command() {
     let place = server("codex-error");
     for flag in ["--model", "--effort", "--client-name", "--unknown"] {
-        let output = place.run(&["start", "one", flag, "", "hello", "--", r".\codex.exe", "app-server"]);
+        let output = place.run(&["start", "one", flag, "", "hello", "--", &place::exe("./codex"), "app-server"]);
         assert_eq!(output.status.code(), Some(2));
     }
     for (flag, value) in [("--model", "large"), ("--effort", "low")] {
-        let why = fails(&place.run(&["start", "one", flag, value, "hello", "--", r".\codex.exe", "app-server"]));
+        let why = fails(&place.run(&["start", "one", flag, value, "hello", "--", &place::exe("./codex"), "app-server"]));
         assert!(why.contains(value), "{why}");
     }
-    let why = fails(&place.run(&["start", "one", "reject", "--", r".\codex.exe", "app-server"]));
+    let why = fails(&place.run(&["start", "one", "reject", "--", &place::exe("./codex"), "app-server"]));
     assert!(why.contains("turn/start") && why.contains("refused"), "{why}");
     start(&place, "fail");
     assert!(fails(&place.run(&["wait", "one"])).contains("could not finish"));

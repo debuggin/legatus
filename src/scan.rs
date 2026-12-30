@@ -3,8 +3,6 @@ use std::process::Stdio;
 use std::{env, fs};
 
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::Result;
 
@@ -26,7 +24,7 @@ fn contains_word(line: &str, word: &str) -> bool {
 async fn gitleaks(text: &str) -> Result<()> {
     let failed = |why| format!("gitleaks could not scan the message: {why}");
     let program = env::var_os("GITLEAKS_BIN").unwrap_or_else(|| "gitleaks".into());
-    let mut command = Command::new(crate::system_windows::executable(program)?);
+    let mut command = crate::system::scanner(program)?;
     // Don't pick up a project's .gitleaks.toml when checking a message from it.
     command.current_dir(env::current_exe().map_err(failed)?.parent().unwrap());
     if let Some(path) = env::var_os("GITLEAKS_CONFIG") {
@@ -34,7 +32,6 @@ async fn gitleaks(text: &str) -> Result<()> {
     }
     let mut child = command
         .args(["stdin", "--no-banner", "--redact", "--report-format", "json", "--report-path", "-"])
-        .creation_flags(CREATE_NO_WINDOW)
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -7,9 +7,9 @@ use place::{Place, fails, succeeds};
 
 fn start(task: &str, words: &str) -> Place {
     let place = Place::new(task);
-    let example = Path::new(env!("CARGO_BIN_EXE_legatus")).with_file_name("examples/test_claude.exe");
-    std::fs::copy(example, place.folder.join("Claude.exe")).unwrap();
-    let args = ["start", "test", "--model", "small", "--effort", "high", "--env", "TEST_EXCLUDED", words, "--", r".\Claude.exe"];
+    let example = Path::new(env!("CARGO_BIN_EXE_legatus")).with_file_name(place::exe("examples/test_claude"));
+    std::fs::copy(example, place.folder.join(place::exe("Claude"))).unwrap();
+    let args = ["start", "test", "--model", "small", "--effort", "high", "--env", "TEST_EXCLUDED", words, "--", &place::exe("./Claude")];
     let output = place.command(&args).env("TEST_EXCLUDED", "key").output().unwrap();
     assert!(succeeds(&output).contains("session one"));
     place
