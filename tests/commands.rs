@@ -56,20 +56,41 @@ fn read_leaves_an_abandoned_turn_alone_and_needs_no_log() {
 
 #[test]
 fn silence_runs_from_the_last_words_or_a_new_silent_turn() {
+    use std::time::{Duration, SystemTime};
+
     let place = Place::new("silence");
+    let check_silence = |since: SystemTime| {
+        // The displayed unit can change while the command runs. Its interval
+        // must include a possible reading between launch and exit.
+        let before = since.elapsed().unwrap().as_secs();
+        let out = succeeds(&place.run(&["read", "one"]));
+        let after = since.elapsed().unwrap().as_secs();
+        let age = out.strip_prefix("heard hello\none: ended, ").unwrap().strip_suffix(" without a message").unwrap();
+        let (number, unit) = age.split_once(' ').unwrap();
+        let scale = match unit.trim_end_matches('s') {
+            "second" => 1,
+            "minute" => 60,
+            "hour" => 3600,
+            "day" => 86400,
+            _ => panic!("{out}"),
+        };
+        assert!((before / scale..=after / scale).contains(&number.parse().unwrap()), "{out}");
+    };
     place.start("one", "hello");
     succeeds(&place.run(&["wait", "one"]));
     let mut record = place.record("one");
-    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(720);
+    let earlier = SystemTime::now() - Duration::from_mins(12);
     record["recent"]["since"] = serde_json::to_value(earlier).unwrap();
     let saved = serde_json::to_vec(&record).unwrap();
     std::fs::write(place.file("one", "json"), &saved).unwrap();
-    assert_eq!(succeeds(&place.run(&["read", "one"])), "heard hello\none: ended, 12 minutes without a message");
+    check_silence(earlier);
     assert_eq!(std::fs::read(place.file("one", "json")).unwrap(), saved);
+    let start = SystemTime::now();
     succeeds(&place.run(&["say", "one", "quiet"]));
     assert!(succeeds(&place.run(&["wait", "one"])).is_empty());
-    let current = succeeds(&place.run(&["read", "one"]));
-    assert!(current.starts_with("heard hello\none: ended, ") && current.contains("second"), "{current}");
+    let since: SystemTime = serde_json::from_value(place.record("one")["recent"]["since"].take()).unwrap();
+    assert!(since >= start);
+    check_silence(since);
 }
 
 #[test]
