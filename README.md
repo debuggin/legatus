@@ -1,6 +1,8 @@
 # Legatus
 
-[![Tests on main](https://github.com/debuggin/legatus/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/test.yml)
+[![Linux tests on main](https://github.com/debuggin/legatus/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/linux.yml)
+[![Windows tests on main](https://github.com/debuggin/legatus/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/windows.yml)
+[![macOS tests on main](https://github.com/debuggin/legatus/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/legatus/actions/workflows/macos.yml)
 [![Release and its tests](https://github.com/debuggin/legatus/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/debuggin/legatus/actions/workflows/release.yml)
 [![Latest version](https://img.shields.io/github/v/release/debuggin/legatus)](https://github.com/debuggin/legatus/releases/latest)
 [![Apache 2.0 licence](https://img.shields.io/github/license/debuggin/legatus)](LICENSE)
@@ -272,7 +274,9 @@ Run `cargo build --locked --all-targets` followed by `cargo test --locked --all-
 The suite exercises the Rust stand-ins for Codex, Claude Code and ACP agents in `examples/` and a loopback chat server. It needs
 Gitleaks on your PATH for the scan tests. It needs neither an account nor an outside service.
 
-The [Tests workflow](https://github.com/debuggin/legatus/actions/workflows/test.yml) runs the suite on all five platforms
+The workflows for [Linux](https://github.com/debuggin/legatus/actions/workflows/linux.yml),
+[Windows](https://github.com/debuggin/legatus/actions/workflows/windows.yml) and
+[macOS](https://github.com/debuggin/legatus/actions/workflows/macos.yml) run the suite on all five platforms
 on each push to `main`. A fresh machine for each platform installs the archive, runs the installed program and removes it.
 Check the run for your commit for native results, including both Macs and Linux arm64.
 
