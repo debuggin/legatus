@@ -1,21 +1,21 @@
 # How it works
 
-Legatus talks to Codex and ACP agents over standard input and output, and somebody has to hold those open for as long as the agent
+Legatus talks to Codex, Claude Code and ACP agents over standard input and output, and somebody has to hold those open for as long as the agent
 works. Your shell can't, because you want it back. So Legatus leaves two small processes behind for each agent, and the commands
 are only visitors.
 
 ```mermaid
 flowchart LR
     you["start, read, say, wait, stop"] -- named pipe --> holder
-    holder -- Codex app-server or ACP --> agent
+    holder -- Codex app-server, Claude stream-json or ACP --> agent
     agent --> scripts["whatever it starts"]
     guard -. watches .-> holder
 ```
 
 ## The holder
 
-The holder starts the command after `--` and writes the log. It talks directly to `codex app-server` or
-`agy acp`. For Claude Code it talks to the ACP adapter, which in turn runs the agent.
+The holder starts the command after `--` and writes the log. It talks directly to `codex app-server`,
+`claude` or an ACP agent such as `agy acp`.
 The commands join the holder on a named pipe that only your user on
 this machine can open. The name of the pipe comes from the task and its folder, and Windows gives a name out once, so there is
 never more than one holder for a task, however many shells try at the same time.
@@ -25,6 +25,13 @@ It checks the requested model and effort before sending `turn/start`. The reply 
 for `turn/steer` when you say more and `turn/interrupt` when you stop it. The holder joins `item/agentMessage/delta`
 pieces and takes the final text of the same message from `item/completed`. Even after an interrupt, it waits
 for `turn/completed` before closing the server's input.
+
+For Claude Code the holder sends user messages to one `claude -p` process with `stream-json` input and output.
+It takes the session ID from `system/init` and passes it back with `--resume`. The stream reports the current
+background tasks in `background_tasks_changed`. A `result` while that list is nonempty leaves the stream open.
+The command's completion can trigger another answer, which also comes over that stream. A stop sends an
+`interrupt` control request and ends the process family when Claude replies. After a crash, the old process
+and its commands are gone, so closing the record requires no new prompt.
 
 For [`read`](commands.md#read), the holder keeps the last two messages in memory and notes when it last heard words.
 It groups ACP text by message ID or, where there is none, by tool calls and prompt endings. Each chat answer is one message.

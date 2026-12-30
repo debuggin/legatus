@@ -12,8 +12,8 @@ Then its log has what it said instead.
 For Codex, run `codex --version` in the same shell and check that you gave `-- codex app-server` after the prompt.
 If Codex reports a different model or effort, check the choices in its CLI or omit `--model` and `--effort` to use its defaults.
 
-For Claude Code, check that `node` is on your `PATH` and the adapter path is right for the folder where you
-ran `start`. Check that `CLAUDE_CODE_EXECUTABLE` points to the agent itself. For Antigravity,
+For Claude Code, run `claude --version` in the same shell. Use `-- claude` after the prompt.
+Legatus supplies the print and streaming options. For Antigravity,
 check that you gave `agy` the `acp` argument. See the [three working examples](../README.md#run-codex-claude-code-or-antigravity).
 
 If `start` doesn't come back at all, the agent hasn't answered yet. Some take a while the first time. If you don't want to wait
@@ -28,7 +28,7 @@ finds private information, keep that material local. For an unavailable check, v
 `stop` to abandon it. Other refusals end the turn and are reported by `wait`.
 
 If Claude reports no usable `max_tokens`, check that the provider's models endpoint supplies a maximum for that ID.
-If the model rejects an effort level, check the provider settings and environment as well as the command.
+If the model rejects an effort level, check the `--effort` argument against the model you selected.
 
 ## A batch has missing answers
 

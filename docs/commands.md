@@ -27,26 +27,30 @@ prints the agent's own name for the conversation:
 build-fix: it works, session 7c1fe0f2-88a5-4a4e-9a39-0c53a8a8a2a1
 ```
 
-The command after `--` starts the agent. Use `codex app-server` for Codex or `agy acp` for Antigravity.
-For Claude Code, [set up its ACP adapter](../README.md#claude-code) first.
+The command after `--` starts the agent. The examples use shell syntax shared by PowerShell, Bash and Zsh.
+The holder and process cleanup currently [require Windows](../README.md#run-codex-claude-code-or-antigravity).
+Linux and macOS cannot run Legatus natively.
 
 ```sh
 legatus start codex-sum --model gpt-6.3-astra --effort high "What is 13 plus 8? Reply with the number only." -- codex app-server
-legatus start claude-sum --model opus --effort high "What is 12 plus 5? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
+legatus start claude-sum --model opus --effort high "What is 12 plus 5? Reply with the number only." -- claude
+legatus start agy-sum --model gemini-4-neon --effort medium "What is 7 plus 8? Reply with the number only." -- agy acp
 ```
 
 Between the name and the first words you can say more, in any order:
 
 - `--session ID` goes on with a conversation that the agent had earlier, instead of a new one.
-- `--model ID` and `--effort LEVEL` select the model and reasoning effort. Legatus checks both against the agent's reply.
+- `--model ID` and `--effort LEVEL` select the model and reasoning effort. Legatus passes them to Claude Code's CLI.
+  For Codex and ACP it checks both against the agent's reply.
   For ACP, it recognizes the effort options `effort`, `reasoning_effort` and `thought_level`.
-- `--client-name "Build runner"` tells the agent which client started it. The default is `legatus`.
+- `--client-name "Build runner"` tells Codex or an ACP agent which client started it. The default is `legatus`.
   Hooks can use this name to distinguish launchers. Legatus keeps it for later turns.
 - `--set OPTION=VALUE` sets something that the agent offers over ACP, such as its model. You can give the value or the name that
   the agent shows for it, in small or capital letters. The option's own name has to be written as the agent writes it.
   Afterwards Legatus looks at what the agent says the option is. If that isn't what you wanted, nothing is started. An option
   the agent doesn't have is a quick way to see all it offers. `--set "?=?"` ends with the list.
 - `--env NAME=VALUE` gives the agent a variable in its environment, for example `--env LOG_LEVEL=debug`.
+  `--env NAME` removes a variable even when the shell resuming the session has it set.
 
 You can use `--set` and `--env` as often as you need, and both stay with the agent. Whenever it is taken up again, by whomever,
 it has the same folder, options and variables. All other variables are those of the shell that takes it up. We never write those
@@ -103,10 +107,12 @@ by `LEGATUS_HOME`. Each table under `providers` names one service. For `[provide
 | `kind` | `LEGATUS_ORCHARD_KIND` | `openai` for Chat Completions or `anthropic` for Claude Messages |
 | `url` | `LEGATUS_ORCHARD_URL` | Base URL including any version prefix. Use HTTPS for remote services. |
 | `key` | `LEGATUS_ORCHARD_KEY` | The file names a variable with `{ env = "ORCHARD_API_KEY" }`. The override contains the key itself. |
-| `model` | `LEGATUS_ORCHARD_MODEL` | Exact model ID. At start, `--model` wins. Otherwise omit this for a single model. The selected ID stays with the conversation. |
-| `effort` | `LEGATUS_ORCHARD_EFFORT` | Optional reasoning effort. `--effort LEVEL` at start wins. Use a level supported by your model. |
 | `prices` | `LEGATUS_ORCHARD_PRICES` | Optional [rates by model](#usage). The override is a JSON object replacing the whole table. |
 | `scan` | `LEGATUS_ORCHARD_SCAN` | Write `true` for a third party. Use `false` only when you trust the destination with the full text. |
+
+Choose `--model ID` and optionally `--effort LEVEL` after `--with NAME`, including for batches. They stay with the
+conversation. With no model named, Legatus selects a sole model or lists the choices. When upgrading, remove
+`model` and `effort` from provider tables and any old `[agents.NAME]` tables before using the API.
 
 Set `private_words = ["Thistlewick", "Amber Orchard"]` once at the top of `config.toml`, before the first table.
 Every provider with `scan = true` requires this shared list to have at least one nonblank entry. You can override
@@ -188,7 +194,8 @@ legatus say build-fix "The compiler was updated yesterday, look there first."
 
 With Codex or an ACP agent that advertises steering, `say` waits for it to accept the words into the running turn. A refusal fails the
 command. If the turn has just ended, the agent can ask for a new prompt. For other agents, Legatus sends a separate
-prompt immediately. When the agent reads that prompt depends on the agent.
+prompt immediately. With Claude Code, it writes another user message to the open JSON stream.
+Claude can process it when a foreground command returns or moves into the background.
 
 If it has ended, it is started again, in the same conversation, and you read
 `build-fix: it had ended and works again, session ...`. You don't need to know which of the two it is.
@@ -201,6 +208,7 @@ legatus wait build-fix
 
 This ends when the agent does, and prints the last thing it said. Any number of shells can wait for the same agent, and if it
 has ended already, you get its last words straight away, as often as you ask. If you interrupt `wait`, the agent works on.
+Claude Code can answer while a background command is running. In that case `wait` stays open for its final answer.
 
 It returns 0 only if the agent says that it has finished. If its turn ended in another way, `wait` returns 1 and tells you how,
 for instance `build-fix: its turn ended: cancelled, session ...`. If you should know something else about the turn, such as a

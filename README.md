@@ -1,7 +1,7 @@
 # Legatus
 
-Legatus runs Codex directly through its app-server. It also runs Claude Code, Antigravity (`agy`) and other agents that speak
-[ACP](https://agentclientprotocol.com), the Agent Client Protocol. It also talks to chat models over HTTP through
+Legatus talks directly to Codex through its app-server, to Claude Code through its JSON stream and to Antigravity
+and other [ACP](https://agentclientprotocol.com) agents through the Agent Client Protocol. It talks to chat models over HTTP through
 the OpenAI Chat Completions and Anthropic Messages APIs. From any shell, you can use `start`, `read`, `say`, `wait` and
 `stop` with both agents and chat models.
 
@@ -49,8 +49,14 @@ Here and below, `~` means your home folder. Write out its full path if your shel
 
 ## Run Codex, Claude Code or Antigravity
 
-Install the agent you want and sign in with its own command-line program. Run the commands below in the folder
-where you want it to work.
+Install the agent you want and sign in with its own command-line program. These commands use the same quoting
+in PowerShell, Bash and Zsh. Run them in the folder where you want the agent to work.
+
+| Platform | Running the examples |
+|---|---|
+| Windows | Run them in PowerShell or Git Bash with Legatus and the agent on your `PATH`. |
+| Linux | The holder uses Windows named pipes and jobs. There is no native Linux build. |
+| macOS | The same Windows dependencies prevent a native macOS build. |
 
 ### Codex
 
@@ -63,20 +69,17 @@ legatus wait codex-sum
 
 ### Claude Code
 
-For Claude Code you also need Node.js 22 or newer and npm. Install the ACP adapter once in a folder called
-`adapters` beside your working folder. If you keep it elsewhere, replace `../adapters` in both commands with its path.
-Set `CLAUDE_CODE_EXECUTABLE` in your shell to the full path of the Claude Code executable (version 2.1.327 or newer).
-We tried [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) 0.120.1.
+Put `claude` on your `PATH`. Legatus starts it with streaming JSON on standard input and output.
+We tried Claude Code 2.1.358.
 
 ```sh
-npm install --prefix ../adapters --omit=optional --ignore-scripts @agentclientprotocol/claude-agent-acp@0.120.1
-legatus start claude-sum --model opus --effort high "What is 12 plus 5? Reply with the number only." -- node ../adapters/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
+legatus start claude-sum --model opus --effort high "What is 12 plus 5? Reply with the number only." -- claude
 legatus wait claude-sum
 ```
 
 ### Antigravity
 
-Antigravity speaks ACP itself. With `agy` on your `PATH`, you need no adapter.
+Antigravity speaks ACP itself. Put `agy` on your `PATH`.
 
 ```sh
 legatus start agy-sum --model gemini-4-neon --effort medium "What is 7 plus 8? Reply with the number only." -- agy acp
@@ -92,10 +95,9 @@ For Codex, choose a model ID and effort level available in your Codex CLI. For a
 ### Speak to an agent while it works
 
 We tried all three on Windows. With Codex, `say` sends your words straight to the running turn, even while
-a command is running. With Claude Code, `say` uses the adapter's steering extension.
-A Claude Code prompt can finish while a background command is still running.
-Legatus then closes the session and ends that command, so avoid this combination for work that depends on
-background commands.
+a command is running. With Claude Code, `say` writes to the same process. Claude may read your message
+when a foreground command ends or moves into the background. Legatus keeps listening while Claude reports
+background work and waits for the answer after it finishes.
 
 You choose the task name (`build-fix` above). You can `read` again from another shell or use
 `legatus stop build-fix` to end the turn.
@@ -117,7 +119,8 @@ Told to `work`, it starts a script and goes on until it hears `enough`. Then `wa
 hands, and [this is what it means](docs/when-things-go-wrong.md#somebody-ends-legatus-or-the-shell-it-was-started-from).
 
 The agent gets the environment of your shell, keys included, and Legatus writes none of that down. If a variable should stay
-with the agent whenever it is taken up again, name it at the start with `--env NAME=VALUE`. **That one is written to the disk,
+with the agent whenever it is taken up again, name it at the start with `--env NAME=VALUE`. Use `--env NAME`
+to keep a variable out of the agent's environment. **An explicit value is written to disk,
 so never put a key there.**
 
 [The commands](docs/commands.md) has everything they take, print and return.
@@ -134,7 +137,6 @@ private_words = ["Thistlewick", "Amber Orchard"]
 kind = "openai"
 url = "https://orchard.example/v1"
 key = { env = "ORCHARD_API_KEY" }
-model = "pear"
 scan = true
 ```
 
@@ -143,14 +145,15 @@ Set `ORCHARD_API_KEY` in your shell. Keep the key out of the file and command li
 tables. All providers with scanning enabled use this list. A missing check or a match stops the request before it leaves your machine.
 
 ```sh
-legatus start titles "Sort these titles alphabetically." --with orchard titles.txt
+legatus start titles "Sort these titles alphabetically." --with orchard --model pear titles.txt
 legatus wait titles
 legatus say titles "Which titles appeared twice?"
 legatus wait titles
 ```
 
-`start` returns while the request runs. Use `-` in place of a file to read standard input. You can omit `model` when
-the server offers just one, or choose one with `--model ID` after the provider name. Environment variables such as
+`start` returns while the request runs. Use `-` in place of a file to read standard input. Choose the model and
+optional reasoning effort after the provider name with `--model ID` and `--effort LEVEL`.
+You can omit `--model` when the server offers just one. Environment variables such as
 `LEGATUS_ORCHARD_URL` override the [provider settings](docs/commands.md#chat-providers).
 
 For Claude, add another table. Set the named variable in your shell and choose a model ID from the service.
@@ -237,7 +240,7 @@ Most of what legatus does follows from burying them properly. A stop is somethin
 
 ## Build and test
 
-`cargo test` exercises the Rust stand-ins for Codex and ACP agents in `examples/` and a loopback chat server. It needs
+`cargo test` exercises the Rust stand-ins for Codex, Claude Code and ACP agents in `examples/` and a loopback chat server. It needs
 Gitleaks on your PATH for the scan tests. It needs neither an account nor an outside service.
 
 ## Licence
