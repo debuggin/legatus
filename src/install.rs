@@ -4,11 +4,7 @@
 use std::env;
 use std::fs;
 use std::io;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::commands::print;
 use crate::record::home;
@@ -106,11 +102,12 @@ pub fn uninstall() -> Result<()> {
     for file in others {
         fs::remove_file(file).map_err(failed)?;
     }
-    let left = fs::read_dir(&folder).map_err(failed)?.count() - own.len();
-    match own.first() {
-        Some(own) => delete_after_us(own, &folder).map_err(failed)?,
-        None if left == 0 => fs::remove_dir(&folder).map_err(failed)?,
-        None => {}
+    for file in own {
+        system::unlink_executable(&file).map_err(|why| format!("{}; run uninstall from a separate build", failed(why)))?;
+    }
+    let left = fs::read_dir(&folder).map_err(failed)?.count();
+    if left == 0 {
+        fs::remove_dir(&folder).map_err(failed)?;
     }
     print(&format!("Legatus is taken out of {}", folder.display()))?;
     if left > 0 {
@@ -131,15 +128,4 @@ fn at_work(folder: &Path) -> io::Result<Vec<String>> {
         }
     }
     Ok(tasks)
-}
-
-/// A program can't delete its own file on Windows, so another one waits for its end.
-fn delete_after_us(file: &Path, folder: &Path) -> io::Result<()> {
-    let script = "Wait-Process -Id $env:LEGATUS_ENDS -ErrorAction SilentlyContinue
-        [IO.File]::Delete($env:LEGATUS_FILE)
-        [IO.Directory]::Delete($env:LEGATUS_FOLDER)";
-    let mut after = Command::new("powershell");
-    after.args(["-NoProfile", "-NonInteractive", "-Command", script]).current_dir(env::temp_dir()).creation_flags(CREATE_NO_WINDOW);
-    after.env("LEGATUS_ENDS", std::process::id().to_string()).env("LEGATUS_FILE", file).env("LEGATUS_FOLDER", folder);
-    after.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
 }

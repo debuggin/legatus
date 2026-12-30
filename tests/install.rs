@@ -96,7 +96,13 @@ fn taking_it_out_leaves_agents_at_work_and_what_was_kept_of_them() {
     succeeds(&trial.run(&build, &["install"]));
     let legatus = trial.installed("legatus.exe");
     succeeds(&trial.run(&legatus, &["uninstall"]));
-    until("the folder goes", || !trial.installed("").exists());
+    assert!(!trial.installed("").exists());
+
+    succeeds(&trial.run(&build, &["install"]));
+    fs::write(trial.installed("config.toml"), "private_words = []").unwrap();
+    succeeds(&trial.run(&legatus, &["uninstall"]));
+    assert_eq!(trial.names(), ["config.toml"]);
+    fs::remove_file(trial.installed("config.toml")).unwrap();
 
     succeeds(&trial.run(&build, &["install"]));
     succeeds(&trial.run(&legatus, &["start", "one", "work", "--", &agent()]));
