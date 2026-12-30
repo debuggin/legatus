@@ -52,14 +52,16 @@ impl Server {
         self.send(json!({"id":id, "result":result})).await
     }
 
-    /// No turn is running during the handshake.
-    async fn ask(&mut self, method: &str, params: Value) -> Result<Value> {
+    /// During startup there is only one pending request. Notifications can precede its reply.
+    async fn ask(&mut self, method: &str, params: Value, mut notify: impl FnMut(Value)) -> Result<Value> {
         let id = self.request(method, params).await?;
         loop {
             let message = self.read().await?;
             if message.get("method").is_some() {
                 if message.get("id").is_some() {
                     self.refuse(&message).await?;
+                } else {
+                    notify(message);
                 }
             } else if message["id"] == id {
                 return reply(method, message);
@@ -70,7 +72,7 @@ impl Server {
     async fn open(&mut self, order: &Order) -> Result<String> {
         let name = order.client_name.as_deref().unwrap_or("legatus");
         let client = json!({"name":name, "version":env!("CARGO_PKG_VERSION")});
-        self.ask("initialize", json!({"clientInfo":client})).await?;
+        self.ask("initialize", json!({"clientInfo":client}), drop).await?;
         self.send(json!({"method":"initialized"})).await?;
         let mut params = json!({"cwd":order.folder});
         let method = if let Some(session) = &order.session {
@@ -87,7 +89,7 @@ impl Server {
                 _ => return Err(format!("unknown Codex option {option}, use --model or --effort")),
             }
         }
-        let opened = self.ask(method, params).await?;
+        let opened = self.ask(method, params, drop).await?;
         let session = opened["thread"]["id"].as_str().ok_or("Codex gave no thread id")?;
         if order.session.as_deref().is_some_and(|expected| session != expected) {
             return Err(format!("Codex resumed a different thread: {session}"));
@@ -121,47 +123,30 @@ pub(super) async fn converse(
     kept: &mut Option<Record>,
 ) -> Result<()> {
     let mut server = Server { pipes, id: 0, notes: Vec::new() };
-    let mut early = std::collections::VecDeque::new();
-    let session = {
-        let opening = server.open(&held.order);
-        tokio::pin!(opening);
-        loop {
-            tokio::select! {
-                Some(event) = events.recv() => match event {
-                    Event::Stop if held.order.words.is_some() => return Err("stopped before Codex had the words".into()),
-                    Event::Say(..) => early.push_back(event),
-                    _ => {}
-                },
-                opened = &mut opening => break opened?,
-            }
-        }
-    };
+    let (opened, mut early) = super::while_opening(server.open(&held.order), &mut events, held.order.words.is_some())
+        .await
+        .ok_or("stopped before Codex had the words")?;
+    let session = opened?;
     // A turn belongs to the process that ran it. A fresh server resuming after a crash has no live turn to interrupt.
     let Some(words) = &held.order.words else {
         *kept = held.left.clone().map(|left| Record { open: false, ..left });
         starter.report(Ok(session));
         return Ok(());
     };
-    let start = server.request("turn/start", input(&session, words)).await?;
     // Codex can notify us before it answers the request. Keep those messages until we know the turn id.
     let mut pending = Vec::new();
-    let turn = loop {
-        let message = server.read().await?;
-        if message.get("method").is_some() {
-            if message.get("id").is_some() {
-                server.refuse(&message).await?;
-            } else {
+    let started = server
+        .ask("turn/start", input(&session, words), |message| {
+            if matches!(message["method"].as_str(), Some("item/completed" | "turn/completed")) {
                 pending.push(message);
             }
-        } else if message["id"] == start {
-            let started = reply("turn/start", message)?;
-            break started["turn"]["id"].as_str().ok_or("Codex gave no turn id")?.to_owned();
-        }
-    };
+        })
+        .await?;
+    let turn = started["turn"]["id"].as_str().ok_or("Codex gave no turn id")?;
     let record = kept.insert(held.begin(session.clone()).map_err(|why| why.to_string())?);
     starter.report(Ok(session.clone()));
     for message in pending {
-        notification(record, &turn, &message);
+        notification(record, turn, &message);
     }
     let mut steers = HashMap::<u64, Receipt>::new();
     let mut interrupt = None;
@@ -188,7 +173,7 @@ pub(super) async fn converse(
                     if message.get("id").is_some() {
                         server.refuse(&message).await?;
                     } else {
-                        notification(record, &turn, &message);
+                        notification(record, turn, &message);
                     }
                 } else if let Some(id) = message["id"].as_u64() {
                     if let Some(heard) = steers.remove(&id) {

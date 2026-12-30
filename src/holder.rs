@@ -412,6 +412,28 @@ fn told(why: &Error) -> String {
     }
 }
 
+/// Keep incoming words until the first prompt, and let a stop cancel even a stalled handshake.
+/// Discard updates from before the prompt: an agent may tell the whole conversation again on resume.
+async fn while_opening<T>(
+    opening: impl Future<Output = T>,
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    can_stop: bool,
+) -> Option<(T, std::collections::VecDeque<Event>)> {
+    let mut early = std::collections::VecDeque::new();
+    let mut opening = pin!(opening);
+    loop {
+        tokio::select! {
+            biased;
+            Some(event) = events.recv() => match event {
+                Event::Stop if can_stop => return None,
+                Event::Say(..) | Event::Note(_) => early.push_back(event),
+                _ => {}
+            },
+            opened = &mut opening => return Some((opened, early)),
+        }
+    }
+}
+
 /// The conversation, from the greeting to the end of the turn.
 async fn converse(
     agent: &ConnectionTo<Agent>,
@@ -422,23 +444,10 @@ async fn converse(
     kept: &mut Option<Record>,
 ) -> std::result::Result<(), Error> {
     let Held { order, left, .. } = held;
-    let mut early = Vec::new();
-    let opened = {
-        let mut opening = pin!(open(agent, order));
-        loop {
-            tokio::select! {
-                // What comes before the first words is no answer to them: an agent may tell the whole conversation again that it takes up.
-                biased;
-                Some(event) = events.recv() => match event {
-                    Event::Stop if order.words.is_some() => return Err(Error::request_cancelled().data("it was stopped before it had the words")),
-                    Event::Say(..) => early.push(event),
-                    _ => {}
-                },
-                opened = &mut opening => break opened?,
-            }
-        }
-    };
-    let Some((session, can_close, steering)) = opened else {
+    let (opened, early) = while_opening(open(agent, order), &mut events, order.words.is_some())
+        .await
+        .ok_or_else(|| Error::request_cancelled().data("it was stopped before it had the words"))?;
+    let Some((session, can_close, steering)) = opened? else {
         // It has forgotten the conversation, and the open turn with it.
         *kept = left.clone().map(|left| Record { open: false, ..left });
         starter.report(Ok(String::new()));
