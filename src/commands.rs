@@ -146,9 +146,9 @@ pub fn start(task: &str, settings: Settings, words: &str, agent: &[&str]) -> Res
 pub fn say(task: &str, parts: &[&str]) -> Result<()> {
     let place = Place::of(task)?;
     let words = &if let Some(at) = parts.iter().position(|part| *part == "--files")
-        && let Some(chat) = place.read()?.and_then(|record| record.chat)
+        && place.read()?.is_some_and(|record| record.chat.is_some())
     {
-        chat.append(&parts[..at], &parts[at + 1..])?
+        crate::api::append(&parts[..at], &parts[at + 1..])?
     } else {
         parts.join(" ")
     };

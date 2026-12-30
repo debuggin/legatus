@@ -84,7 +84,7 @@ fn main() -> ExitCode {
                             _ => break,
                         };
                     }
-                    chat.append(&rest[..at], files).and_then(|words| {
+                    api::append(&rest[..at], files).and_then(|words| {
                         settings.chat = Some(chat);
                         commands::start(task, settings, &words, &[])
                     })

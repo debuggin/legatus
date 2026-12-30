@@ -363,12 +363,21 @@ fn a_queued_followup_uses_the_preceding_answer_and_its_own_files() {
 }
 
 #[test]
-fn sensitive_files_are_refused_before_their_text_is_read() {
+fn only_listed_whole_words_and_gitleaks_rules_are_private() {
     let api = Api::new("files");
     api.configure(&api.url(), true);
-    fs::write(api.place.folder.join(".env"), "just a word").unwrap();
-    let error = fails(&api.command(&["start", "a", "hi", "--with", "sample", ".env"]).output().unwrap());
-    assert!(error.contains("sensitive file"), "{error}");
+    fs::write(api.place.folder.join("home/terms"), "Town\nsmall town").unwrap();
+    let allowed = "Small township\nreader@example.org\nhttp://studio.internal/docs\n+Co-Authored-By: Someone\n/home/exampleperson";
+    fs::write(api.place.folder.join(".env"), allowed).unwrap();
+    succeeds(&api.command(&["start", "a", "hi", "--with", "sample", ".env"]).env("TEST_SECRET", allowed).output().unwrap());
+    api.models(json!([{"id":"a"}]));
+    assert_eq!(api.chat(answer("stop", "ok"))["messages"][0]["content"], format!("hi\n\n{allowed}"));
+    succeeds(&api.place.run(&["wait", "a"]));
+    let config = api.place.folder.join("rules.toml");
+    fs::write(&config, "[[rules]]\nid='colour'\ndescription='fixture'\nregex='purple-mountain'\n").unwrap();
+    succeeds(&api.command(&["start", "b", "first\npurple-mountain", "--with", "sample"]).env("GITLEAKS_CONFIG", config).output().unwrap());
+    let error = fails(&api.place.run(&["wait", "b"]));
+    assert!(error.contains("colour at line 2") && !error.contains("purple-mountain"), "{error}");
     assert!(api.server.try_recv().unwrap().is_none());
 }
 
@@ -421,9 +430,6 @@ fn scan_before_even_the_model_list_and_only_when_enabled() {
     check("list", "ordinary text", "terms");
     fs::write(&terms, "# private\nFictionalTown").unwrap();
     check("word", "first\nfictionaltown", "line 2");
-    check("email", "first\nreader@example.org", "email");
-    check("host", "see http://studio.internal/docs", "private address");
-    check("author", "+Co-Authored-By: Someone", "author");
     check("key", TOKEN, "provider key");
     check("missing", "ordinary text", "gitleaks");
     let fake = ["ghp_", &"abcdef123".repeat(4)].concat();
@@ -442,7 +448,7 @@ fn scan_before_even_the_model_list_and_only_when_enabled() {
     assert!(fails(&api.place.run(&["wait", "ok"])).contains("private word"));
     assert!(api.server.try_recv().unwrap().is_none());
     api.configure(&api.url(), false);
-    api.start("off", "reader@example.org");
+    api.start("off", "FictionalTown");
     api.chat(answer("stop", "ok"));
     succeeds(&api.place.run(&["wait", "off"]));
 }

@@ -39,30 +39,20 @@ impl Chat {
     pub fn new(provider: &str) -> Self {
         Self { provider: provider.to_owned(), model: None, ending: None, messages: Vec::new() }
     }
+}
 
-    pub fn append(&self, words: &[&str], files: &[&str]) -> Result<String> {
-        let mut text = words.join(" ");
-        if files.is_empty() {
-            return Ok(text);
+pub fn append(words: &[&str], files: &[&str]) -> Result<String> {
+    let mut text = words.join(" ");
+    for (index, &file) in files.iter().enumerate() {
+        text.push_str("\n\n");
+        if file == "-" {
+            io::stdin().read_to_string(&mut text).map_err(|why| format!("stdin: {why}"))?;
+        } else {
+            let problem = |why| format!("file {}: {why}", index + 1);
+            text.push_str(&fs::read_to_string(file).map_err(problem)?);
         }
-        let provider = Provider::read(&self.provider)?;
-        for (index, &file) in files.iter().enumerate() {
-            text.push_str("\n\n");
-            if file == "-" {
-                io::stdin().read_to_string(&mut text).map_err(|why| format!("stdin: {why}"))?;
-            } else {
-                let problem = |why| format!("file {}: {why}", index + 1);
-                let path = fs::canonicalize(file).map_err(problem)?;
-                if let Some(private) = &provider.scan
-                    && (scan::sensitive(&path) || scan::sensitive(file.as_ref()) || fs::canonicalize(private).as_ref().ok() == Some(&path))
-                {
-                    return Err(format!("sensitive file at position {}", index + 1));
-                }
-                text.push_str(&fs::read_to_string(path).map_err(problem)?);
-            }
-        }
-        Ok(text)
     }
+    Ok(text)
 }
 
 pub async fn run(
