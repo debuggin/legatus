@@ -1,0 +1,187 @@
+use super::*;
+use std::process::Child;
+
+impl Api {
+    fn claude(name: &str) -> Self {
+        let api = Self::new(name);
+        let path = api.place.file("config", "toml");
+        let settings = fs::read_to_string(&path).unwrap().replace("openai", "anthropic");
+        fs::write(path, settings + "effort = 'medium'\n").unwrap();
+        api
+    }
+
+    fn claude_request(&self, path: &str) -> Request {
+        let req = self.server.recv_timeout(Duration::from_secs(10)).unwrap().expect("request");
+        assert_eq!(req.url(), path);
+        assert!(req.headers().iter().any(|h| h.field.equiv("x-api-key") && h.value.as_str() == TOKEN));
+        assert!(req.headers().iter().any(|h| h.field.equiv("anthropic-version")));
+        assert!(!req.headers().iter().any(|h| h.field.equiv("authorization")));
+        req
+    }
+
+    fn claude_models(&self) {
+        reply(self.claude_request("/v1/models"), 200, json!({"data":[{"id":"seed","max_tokens":12347,"max_input_tokens":98765}]}), None);
+    }
+
+    fn spawn(&self, args: &[&str]) -> Child {
+        self.command(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    }
+
+    fn submit(&self) -> Child {
+        fs::write(self.place.folder.join("jobs"), "{\"name\":\"one\",\"prompt\":\"a\"}\n{\"name\":\"two\",\"prompt\":\"b\"}\n").unwrap();
+        self.spawn(&["start", "b", "--batch", "jobs", "--with", "sample"])
+    }
+}
+
+#[test]
+fn claude_stream_cache_and_conversation() {
+    let api = Api::claude("claude-chat");
+    fs::write(api.place.folder.join("notes"), "oak").unwrap();
+    succeeds(
+        &api.command(&["start", "c", "read", "--with", "sample", "--effort", "low", "notes"])
+            .env("LEGATUS_SAMPLE_EFFORT", "high")
+            .output()
+            .unwrap(),
+    );
+    api.claude_models();
+    let mut req = api.claude_request("/v1/messages");
+    let first: Value = serde_json::from_reader(req.as_reader()).unwrap();
+    assert_eq!(first["max_tokens"], 12347);
+    assert_eq!(first["stream"], true);
+    assert_eq!(first["output_config"]["effort"], "low");
+    let content = &first["messages"][0]["content"];
+    assert_eq!(content[0], json!({"type":"text","text":"oak","cache_control":{"type":"ephemeral"}}));
+    assert_eq!(content[1]["text"], "read");
+    let mut writer = req.into_writer();
+    open_stream(&mut writer);
+    for event in [
+        json!({"type":"message_start","message":{"usage":{"input_tokens":17,"cache_read_input_tokens":9,"output_tokens":1}}}),
+        json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hidden"}}),
+        json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"leaf"}}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}),
+        json!({"type":"message_stop"}),
+    ] {
+        writeln!(writer, "event: {}\ndata: {event}\n", event["type"].as_str().unwrap()).unwrap();
+    }
+    drop(writer);
+    assert_eq!(succeeds(&api.place.run(&["wait", "c"])), "leaf");
+    assert!(api.log("c").contains("\"input_tokens\":17") && api.log("c").contains("\"output_tokens\":3"));
+    succeeds(&api.command(&["say", "c", "again", "--files", "notes"]).output().unwrap());
+    let mut req = api.claude_request("/v1/messages");
+    let second: Value = serde_json::from_reader(req.as_reader()).unwrap();
+    assert_eq!(second["messages"][1], json!({"role":"assistant","content":"leaf"}));
+    assert_eq!(second["messages"][2]["content"][0], content[0]);
+    reply(req, 200, json!({"content":[{"type":"text","text":"twig"}],"stop_reason":"end_turn"}), None);
+    assert_eq!(succeeds(&api.place.run(&["wait", "c"])), "twig");
+}
+
+#[test]
+fn claude_wait_cutoff_and_refusal() {
+    let api = Api::claude("claude-ends");
+    succeeds(&api.command(&["start", "c", "ask", "--with", "sample"]).env("LEGATUS_SAMPLE_EFFORT", "high").output().unwrap());
+    api.claude_models();
+    reply(api.claude_request("/v1/messages"), 429, json!({"error":{"message":"busy"}}), Some("0"));
+    let mut req = api.claude_request("/v1/messages");
+    let sent: Value = serde_json::from_reader(req.as_reader()).unwrap();
+    assert_eq!(sent["output_config"]["effort"], "high");
+    reply(req, 200, json!({"content":[{"type":"text","text":"part"}],"stop_reason":"max_tokens"}), None);
+    let out = api.place.run(&["wait", "c"]);
+    assert_eq!(text(&out.stdout), "part");
+    assert!(fails(&out).contains("max_tokens") && api.log("c").contains("Retry-After"));
+    api.start("d", "ask");
+    reply(api.claude_request("/v1/messages"), 200, json!({"content":[],"stop_reason":"refusal"}), None);
+    assert!(fails(&api.place.run(&["wait", "d"])).contains("refusal"));
+    api.start("e", "ask");
+    reply(api.claude_request("/v1/messages"), 403, json!({"error":{"message":format!("forbidden {TOKEN}")}}), None);
+    let why = fails(&api.place.run(&["wait", "e"]));
+    assert!(why.contains("forbidden") && !why.contains(TOKEN));
+}
+
+#[test]
+fn claude_batch_survives_exit_and_collects_partial_results_after_cancel() {
+    let api = Api::claude("claude-batch");
+    let start = api.submit();
+    api.claude_models();
+    let mut req = api.claude_request("/v1/messages/batches");
+    let sent: Value = serde_json::from_reader(req.as_reader()).unwrap();
+    let second = &sent["requests"][1];
+    assert_eq!(second["custom_id"], "two");
+    assert_eq!(second["params"]["max_tokens"], 12347);
+    assert_eq!(second["params"]["output_config"]["effort"], "medium");
+    assert!(second["params"].get("stream").is_none());
+    reply(req, 200, json!({"id":"batch_7","processing_status":"in_progress"}), None);
+    assert!(succeeds(&start.wait_with_output().unwrap()).contains("batch_7"));
+    assert!(fails(&api.command(&["say", "b", "more"]).output().unwrap()).contains("batch"));
+    assert!(fails(&api.command(&["start", "b", "other", "--with", "sample"]).output().unwrap()).contains("batch"));
+    let stop = api.spawn(&["stop", "b"]);
+    reply(api.claude_request("/v1/messages/batches/batch_7/cancel"), 200, json!({"processing_status":"canceling"}), None);
+    succeeds(&stop.wait_with_output().unwrap());
+    let wait = api.spawn(&["wait", "b"]);
+    reply(api.claude_request("/v1/messages/batches/batch_7"), 200, json!({"processing_status":"canceling"}), Some("0"));
+    reply(api.claude_request("/v1/messages/batches/batch_7"), 200, json!({"processing_status":"ended"}), None);
+    let success = json!({"custom_id":"one","result":{"type":"succeeded","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"leaf"}],"usage":{"input_tokens":3,"output_tokens":2}}}});
+    let failure = json!({"custom_id":"two","result":{"type":"canceled"}});
+    api.claude_request("/v1/messages/batches/batch_7/results")
+        .respond(tiny_http::Response::from_string(format!("{failure}\n{success}\n")))
+        .unwrap();
+    let out = wait.wait_with_output().unwrap();
+    assert!(fails(&out).contains("two"));
+    let dir = std::path::PathBuf::from(text(&out.stdout));
+    assert_eq!(fs::read_to_string(dir.join("one.txt")).unwrap(), "leaf");
+    assert!(!dir.join("two.txt").exists());
+    assert!(fails(&api.place.run(&["wait", "b"])).contains("two"));
+    assert_eq!(api.log("b").matches("\"output_tokens\":2").count(), 1);
+}
+
+#[test]
+fn openai_batch_files_and_errors() {
+    let api = Api::new("openai-batch");
+    let start = api.submit();
+    api.models(json!([{"id":"seed","max_completion_tokens":334}]));
+    let mut upload = api.receive("/v1/files");
+    let mut data = String::new();
+    upload.as_reader().read_to_string(&mut data).unwrap();
+    assert!(data.contains("\"custom_id\":\"one\"") && data.contains("\"max_completion_tokens\":334") && !data.contains("\"stream\""));
+    reply(upload, 200, json!({"id":"f"}), None);
+    let mut req = api.receive("/v1/batches");
+    let sent: Value = serde_json::from_reader(req.as_reader()).unwrap();
+    assert_eq!(sent, json!({"input_file_id":"f","endpoint":"/v1/chat/completions","completion_window":"24h"}));
+    reply(req, 200, json!({"id":"b1","status":"validating"}), None);
+    succeeds(&start.wait_with_output().unwrap());
+    let wait = api.spawn(&["wait", "b"]);
+    reply(api.receive("/v1/batches/b1"), 200, json!({"status":"completed","output_file_id":"out","error_file_id":"err"}), None);
+    reply(
+        api.receive("/v1/files/out/content"),
+        200,
+        json!({"custom_id":"two","response":{"status_code":200,"body":answer("stop","oak")}}),
+        None,
+    );
+    reply(api.receive("/v1/files/err/content"), 200, json!({"custom_id":"one","error":{"message":format!("failed {TOKEN}")}}), None);
+    let out = wait.wait_with_output().unwrap();
+    let why = fails(&out);
+    assert!(why.contains("one") && why.contains("failed") && !why.contains(TOKEN));
+    assert_eq!(fs::read_to_string(std::path::PathBuf::from(text(&out.stdout)).join("two.txt")).unwrap(), "oak");
+}
+
+#[test]
+fn usage_sums_a_utc_month_without_a_key() {
+    let api = Api::new("usage");
+    api.start("c", "hi");
+    api.models(json!([{"id":"seed"}]));
+    api.chat(answer("stop", "done"));
+    succeeds(&api.place.run(&["wait", "c"]));
+    let month = std::time::SystemTime::now();
+    let now = httpdate::fmt_http_date(month);
+    let month_num = "JanFebMarAprMayJunJulAugSepOctNovDec".find(&now[8..11]).unwrap() / 3 + 1;
+    let date = format!("{}-{month_num:02}", &now[12..16]);
+    let out = succeeds(&api.place.run(&["usage", &date]));
+    assert!(out.contains("sample seed") && out.contains("input=12") && !out.contains('$'), "{out}");
+    api.start("c", "again");
+    api.chat(answer("length", "part"));
+    fails(&api.place.run(&["wait", "c"]));
+    let path = api.place.file("config", "toml");
+    fs::OpenOptions::new().append(true).open(path).unwrap().write_all(b"[providers.sample.prices.seed]\ninput=1.0\noutput=2.0\n").unwrap();
+    let out = succeeds(&api.place.run(&["usage", &date]));
+    assert!(out.contains("input=24") && out.contains("output=10") && out.contains("$0.000044"), "{out}");
+    assert!(!succeeds(&api.place.run(&["usage", "2000-01"])).contains("seed"));
+}
