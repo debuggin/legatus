@@ -41,6 +41,15 @@ use windows_sys::Win32::System::Threading::{
 /// Names the agents that a process works for. An agent is started with it, and whatever it starts inherits it.
 pub const AGENTS: &str = "LEGATUS_AGENTS";
 
+/// Command would run a batch file through a shell. Only launch executables directly.
+pub fn executable(name: impl AsRef<OsStr>) -> crate::Result<PathBuf> {
+    let path = PathBuf::from(name.as_ref());
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")) {
+        return Err(format!("{}: give the executable instead of a batch file", path.display()));
+    }
+    Ok(path)
+}
+
 fn sure(done: i32) -> io::Result<()> {
     if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }

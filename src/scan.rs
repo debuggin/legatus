@@ -25,7 +25,8 @@ fn contains_word(line: &str, word: &str) -> bool {
 
 async fn gitleaks(text: &str) -> Result<()> {
     let failed = |why| format!("gitleaks could not scan the message: {why}");
-    let mut command = Command::new(env::var_os("GITLEAKS_BIN").unwrap_or_else(|| "gitleaks".into()));
+    let program = env::var_os("GITLEAKS_BIN").unwrap_or_else(|| "gitleaks".into());
+    let mut command = Command::new(crate::system_windows::executable(program)?);
     // Don't pick up a project's .gitleaks.toml when checking a message from it.
     command.current_dir(env::current_exe().map_err(failed)?.parent().unwrap());
     if let Some(path) = env::var_os("GITLEAKS_CONFIG") {

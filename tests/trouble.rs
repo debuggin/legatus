@@ -14,6 +14,7 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
 impl Place {
     fn background(&self, arguments: &[&str]) -> Child {
@@ -21,8 +22,13 @@ impl Place {
     }
 
     fn kill_the_holder(&self, task: &str) {
-        let holder = self.record(task)["holder"].to_string();
-        succeeds(&Command::new("taskkill").args(["/F", "/PID", &holder]).output().expect("taskkill runs"));
+        let holder = self.record(task)["holder"].as_u64().unwrap() as u32;
+        unsafe {
+            let process = OpenProcess(PROCESS_TERMINATE, 0, holder);
+            assert!(!process.is_null());
+            let process = OwnedHandle::from_raw_handle(process);
+            assert_ne!(TerminateProcess(process.as_raw_handle(), 1), 0);
+        }
     }
 }
 
@@ -34,10 +40,10 @@ struct Shell {
 
 impl Shell {
     fn new(place: &Place, lets_go: bool) -> Shell {
-        let mut shell = Command::new("cmd");
-        shell.arg("/q").current_dir(&place.folder).env("LEGATUS_HOME", place.folder.join("home"));
+        let mut shell = Command::new(agent());
+        shell.args(["launch", env!("CARGO_BIN_EXE_legatus")]).current_dir(&place.folder).env("LEGATUS_HOME", place.folder.join("home"));
         shell.env("TEST_OUTSIDE", std::process::id().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let shell = shell.spawn().expect("cmd runs");
+        let shell = shell.spawn().expect("the launcher runs");
         let job = unsafe {
             let job = CreateJobObjectW(null(), null());
             let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -52,8 +58,8 @@ impl Shell {
 
     /// Starts an agent from the shell and then ends all that is in its job. Gives what the shell said.
     fn start_and_end(mut self, task: &str, words: &str, place: &Place) -> String {
-        let line = format!("\"{}\" start {task} {words} -- \"{}\"\r\n", env!("CARGO_BIN_EXE_legatus"), agent());
-        self.shell.stdin.as_mut().expect("piped").write_all(line.as_bytes()).expect("cmd reads");
+        let line = serde_json::to_string(&["start", task, words, "--", &agent()]).unwrap();
+        writeln!(self.shell.stdin.as_mut().expect("piped"), "{line}").unwrap();
         let mut output = BufReader::new(self.shell.stdout.take().expect("piped"));
         let mut said = String::new();
         while !said.contains("it works") {

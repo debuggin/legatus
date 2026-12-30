@@ -57,6 +57,15 @@ struct Reply {
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().collect();
     match arguments.get(1).map(String::as_str) {
+        Some("launch") => {
+            // The test assigns this launcher to a job before it sends the command.
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).unwrap();
+            let args: Vec<String> = serde_json::from_str(&line).unwrap();
+            let status = Command::new(&arguments[2]).args(args).stdin(Stdio::null()).status().unwrap();
+            assert!(status.success());
+            Ok(())
+        }
         Some("script") => run_script(Path::new(&arguments[2]), true),
         Some("child") => run_script(Path::new(&arguments[2]), false),
         Some("leaves") => start("script", Path::new(&arguments[2])).map_err(Error::into_internal_error),
@@ -146,8 +155,8 @@ impl Options {
         let models = [("small", "Small One"), ("large", "Large One")].map(|(model, name)| SessionConfigSelectOption::new(model, name));
         vec![
             SessionConfigOption::select("model", "Model", self.model.clone(), models.to_vec()),
-            SessionConfigOption::select("thought_level", "Thinking", "high", vec![SessionConfigSelectOption::new("high", "High")]),
             SessionConfigOption::boolean("fast", "Fast", self.fast),
+            SessionConfigOption::select("thought_level", "Thinking", "high", vec![SessionConfigSelectOption::new("high", "High")]),
         ]
     }
 }
